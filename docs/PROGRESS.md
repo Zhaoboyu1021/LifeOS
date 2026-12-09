@@ -1,12 +1,12 @@
 # 开发进度
 
-最后更新：2026-12-09。Phase 6 已在本机生成 macOS arm64 安装包。没有 Git 提交，没有 GitHub Release。Windows 包还没有在 Windows 上构建。
+最后更新：2026-12-09。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。macOS 1.0.0 已发布到 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。Windows 包还没有发布。
 
 ## 环境检查
 
 | 项目 | 结果 |
 | --- | --- |
-| 仓库 | `/Users/zhaoboyu/Documents/software_projects/LifeOS`，分支 `main`，尚无提交，无 remote |
+| 仓库 | `/Users/zhaoboyu/Documents/software_projects/LifeOS`，分支 `main`，remote `git@github.com:Zhaoboyu1021/LifeOS.git` |
 | 系统 | macOS 26.6，Apple Silicon arm64 |
 | Node.js | v26.13.1，`/opt/homebrew/bin/node` |
 | npm | 11.20.0 |
@@ -119,10 +119,10 @@ Phase 6 追加的检查：
 
 ## 已知限制
 
-- 还没有 Git 提交、GitHub 仓库或 Release。`.github/workflows/package.yml` 只上传构建产物，没有发布。项目 MCP 里的 GitHub 和 Firecrawl 仍从环境变量读取密钥。
+- 仓库和 v1.0.0 Release 已在 GitHub。macOS 的 dmg 与 zip 来自 Actions 里通过的构建。Windows 任务的后端测试失败，没有生成 Windows 安装包。
 - macOS 包是 ad-hoc 签名，没有 Developer ID 和公证。另一台 Mac 会被 Gatekeeper 拦住。安装包使用 Electron 默认图标。
 - 开机启动选项可以保存，但本机未签名包无法向 macOS 登记登录项，日志出现 `Operation not permitted`。
-- Windows 安装包没有在 Windows 或 GitHub runner 上构建。图片 OCR 不能在 Windows 上使用。
+- Windows 的 GitHub Actions 任务跑过，后端测试失败，因此没有安装包。图片 OCR 不能在 Windows 上使用。
 - 直接连接 `github.com` 会超时。Electron 二进制和 npm 包来自 npmmirror。electron-builder 的 dmg 工具也从镜像下载。
 - 数据导出和清除历史没有实现。设置里写明了这一点。
 - 采集地址如果写成域名，解析到内网 IP 时仍可能访问。字面内网 IP 会被拒绝。

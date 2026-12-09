@@ -1,6 +1,6 @@
 # 开发计划
 
-状态：Phase 6 的 macOS arm64 包已在本机生成。GitHub 仓库和 Release 仍未创建。Windows 包还没有构建。
+状态：仓库 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS) 已创建。v1.0.0 的 macOS 安装包已发布。Windows 包还没有。
 
 ## 版本管理
 
