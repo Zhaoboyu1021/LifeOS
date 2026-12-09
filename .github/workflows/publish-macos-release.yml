@@ -1,0 +1,76 @@
+name: publish-macos-release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/publish-macos-release.yml
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the macOS package built for v1.0.0
+        uses: actions/download-artifact@v4
+        with:
+          name: lifeos-macos-arm64
+          run-id: 48215593158
+          github-token: ${{ github.token }}
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          find . -type f -print
+          python3 - << 'PY'
+          import textwrap
+          from pathlib import Path
+          Path("release-notes.md").write_text(
+              textwrap.dedent(
+                  """
+                  为学生和社会人士准备的本地个人秘书，用来管理日程、待办和提醒。数据留在自己的电脑上。
+
+                  这个安装包面向 Apple Silicon Mac。第一版工作台面向学生。社会人士可以查看后续开放说明，完整的职场能力还没有开放。
+
+                  ## 包含
+
+                  - 学生画像、今日工作台、日历、待办和提醒
+                  - 文件识别后的候选导入
+                  - 公开资讯、竞赛和论文
+                  - 可选的模型秘书
+
+                  ## 安装
+
+                  下载 `LifeOS-1.0.0-arm64.dmg`。安装包是 ad-hoc 签名，没有公证。系统会提示无法验证开发者。不要为此关闭系统保护。
+
+                  ## 已知限制
+
+                  - Windows 安装包还没有发布。Windows 上的后端测试没有通过，安装包没有生成
+                  - 开机启动选项可以保存，未签名应用可能无法向系统登记
+                  - 数据导出和清除历史还没有
+                  - 秘书需要自己的模型接口，没有用真实模型网络做过验收
+                  - 图片识别只在 macOS 上可用
+
+                  说明与仓库里的 `docs/PROGRESS.md` 一致。
+                  """
+              ).strip()
+              + "\n",
+              encoding="utf-8",
+          )
+          PY
+          dmg=$(find . -name 'LifeOS-1.0.0-arm64.dmg' -print -quit)
+          zip=$(find . -name 'LifeOS-1.0.0-arm64-mac.zip' -print -quit)
+          test -n "$dmg"
+          test -n "$zip"
+          gh release create v1.0.0 \
+            --repo Zhaoboyu1021/LifeOS \
+            --target c34d6e1218ef95a30db83bf2d91131098ed0a2a5 \
+            --title "LifeOS 1.0.0" \
+            --notes-file release-notes.md \
+            "$dmg" \
+            "$zip"
