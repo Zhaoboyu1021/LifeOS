@@ -1,0 +1,437 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date, datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.calendar_service import create_event
+from app.config import Settings
+from app.ai.secrets import model_key
+from app.errors import ApiError
+from app.files.extract import ExtractError, extract_document
+from app.files.multimodal import recognize_multimodal
+from app.files.parse_schedule import CandidateDraft, explicit_date
+from app.models import CalendarEvent, ExtractedEvent, ImportRecord, UploadedDocument, UserProfile, utcnow
+from app.recurrence import as_utc
+from app.schemas import DocumentOut, EventIn, ExtractedEventOut, ExtractedEventPatch, TodoIn
+from app.services import read_settings
+from app.todo_service import create_todo
+
+ALLOWED = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+MAGIC = {
+    ".pdf": b"%PDF",
+    ".png": b"\x89PNG",
+    ".jpg": b"\xff\xd8\xff",
+    ".jpeg": b"\xff\xd8\xff",
+    ".xlsx": b"PK",
+}
+
+
+def list_documents(db: Session) -> list[UploadedDocument]:
+    return list(db.scalars(select(UploadedDocument).order_by(UploadedDocument.created_at.desc())).all())
+
+
+def get_document(db: Session, document_id: str) -> UploadedDocument:
+    document = db.get(UploadedDocument, document_id)
+    if document is None:
+        raise ApiError(404, "not_found", "没有这份文件")
+    return document
+
+
+def get_import_for_document(db: Session, document_id: str) -> ImportRecord | None:
+    return db.scalar(select(ImportRecord).where(ImportRecord.document_id == document_id))
+
+
+def list_candidates(db: Session, document_id: str) -> list[ExtractedEvent]:
+    return list(
+        db.scalars(select(ExtractedEvent).where(ExtractedEvent.document_id == document_id).order_by(ExtractedEvent.title)).all()
+    )
+
+
+def read_bytes(settings: Settings, document: UploadedDocument) -> bytes:
+    path = _safe_path(settings, document.stored_path)
+    if not path.exists():
+        raise ApiError(404, "not_found", "原始文件已经不在本地")
+    return path.read_bytes()
+
+
+def upload_document(db: Session, settings: Settings, filename: str, data: bytes, engine: str) -> UploadedDocument:
+    if engine not in {"local", "multimodal"}:
+        raise ApiError(422, "validation_error", "识别方式只能是本地或多模态")
+    if len(data) == 0:
+        raise ApiError(422, "validation_error", "文件是空的")
+    if len(data) > settings.max_upload_bytes:
+        raise ApiError(413, "payload_too_large", "文件超过 20 MB")
+    suffix = Path(filename or "").suffix.lower()
+    if suffix == ".xls":
+        raise ApiError(422, "validation_error", "请把旧版 Excel 另存为 .xlsx 后再上传")
+    if suffix not in ALLOWED or not data.startswith(MAGIC[suffix]):
+        raise ApiError(422, "validation_error", "只接受 PDF、PNG、JPG 和 xlsx")
+    original = Path(filename or "upload").name[:200]
+    event_type = "exam" if "考试" in original else "course"
+    settings_row = read_settings(db)
+    if engine == "multimodal":
+        if settings_row.recognition.mode != "multimodal" or not settings_row.recognition.base_url or not settings_row.recognition.model:
+            raise ApiError(422, "validation_error", "多模态识别还没有配置地址和模型")
+        if not model_key():
+            raise ApiError(422, "validation_error", "多模态识别需要密钥，密钥不会写入数据库")
+
+    document_id = str(uuid4())
+    relative = f"uploads/{document_id}{suffix}"
+    path = _safe_path(settings, relative)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    duplicate = db.scalar(
+        select(UploadedDocument).where(UploadedDocument.sha256 == digest, UploadedDocument.id != document_id)
+    )
+    document = UploadedDocument(
+        id=document_id,
+        profile_id=_profile_id(db),
+        original_name=original,
+        stored_path=relative,
+        media_type=ALLOWED[suffix],
+        byte_size=len(data),
+        sha256=digest,
+        status="extracted",
+        error_message=None,
+        warning="这份文件之前上传过，请核对是不是重复导入。" if duplicate is not None else None,
+        extractor=None,
+        created_at=utcnow(),
+    )
+    record = ImportRecord(
+        id=str(uuid4()),
+        document_id=document.id,
+        profile_id=document.profile_id,
+        status="pending",
+        accepted_count=0,
+        confirmed_at=None,
+        created_at=utcnow(),
+    )
+    db.add(document)
+    db.flush()
+    db.add(record)
+    db.flush()
+    try:
+        extractor, drafts, warning = extract_document(data, suffix, event_type, settings.data_dir / "cache", path.parent)
+        source_text = _source_text(drafts)
+        if engine == "multimodal":
+            try:
+                model_drafts = recognize_multimodal(
+                    source_text or _fallback_text(data, suffix),
+                    event_type,
+                    settings_row.recognition.base_url or "",
+                    settings_row.recognition.model or "",
+                    model_key() or "",
+                )
+            except Exception:
+                model_drafts = []
+            if model_drafts:
+                drafts = model_drafts
+                extractor = "multimodal"
+            elif warning:
+                warning = f"{warning} 多模态没有返回可用结果，保留本地识别。"
+            else:
+                warning = "多模态没有返回可用结果，保留本地识别。"
+        if warning:
+            document.warning = warning if document.warning is None else f"{document.warning} {warning}"
+        document.extractor = extractor
+        if not drafts:
+            document.status = "failed"
+            document.error_message = "没有识别出考试安排，可以直接修改或换一份更清晰的文件。"
+        for draft in drafts:
+            duplicate_of = _duplicate_event(db, draft)
+            db.add(_candidate(document.id, record.id, draft, duplicate_of))
+    except ExtractError as exc:
+        document.status = "failed"
+        document.error_message = str(exc)
+        document.extractor = None
+    db.commit()
+    db.refresh(document)
+    return document
+
+
+def update_candidate(db: Session, candidate_id: str, payload: ExtractedEventPatch) -> ExtractedEvent:
+    row = db.get(ExtractedEvent, candidate_id)
+    if row is None:
+        raise ApiError(404, "not_found", "没有这条候选")
+    record = db.get(ImportRecord, row.import_id)
+    if record is None or record.status != "pending":
+        raise ApiError(409, "conflict", "这次导入已经结束")
+    review = set(row.needs_review if isinstance(row.needs_review, list) else [])
+    if payload.title is not None:
+        title = payload.title.strip()
+        if len(title) < 1:
+            raise ApiError(422, "validation_error", "标题不能为空")
+        row.title = title[:200]
+    if payload.event_type is not None:
+        row.event_type = payload.event_type
+    if payload.event_date is not None:
+        if payload.event_date == "":
+            row.event_date = None
+            review.add("date")
+        else:
+            _parse_user_date(payload.event_date)
+            row.event_date = payload.event_date
+            review.discard("date")
+    if payload.start_time is not None:
+        row.start_time = _parse_user_time(payload.start_time, "开始时间")
+        if row.start_time is None:
+            review.add("start_time")
+        else:
+            review.discard("start_time")
+    if payload.end_time is not None:
+        row.end_time = _parse_user_time(payload.end_time, "结束时间")
+        if row.end_time is None:
+            review.add("end_time")
+        else:
+            review.discard("end_time")
+    if payload.location is not None:
+        row.location = payload.location.strip()[:200] or None
+        if row.location is None:
+            review.add("location")
+        else:
+            review.discard("location")
+    if payload.import_target is not None:
+        row.import_target = payload.import_target
+    if payload.selected is not None:
+        row.selected = payload.selected
+    if row.start_time and row.end_time and row.end_time <= row.start_time:
+        raise ApiError(422, "validation_error", "结束时间必须晚于开始时间")
+    row.needs_review = sorted(review)
+    row.status = "edited"
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def confirm_import(db: Session, import_id: str) -> ImportRecord:
+    record = db.get(ImportRecord, import_id)
+    if record is None:
+        raise ApiError(404, "not_found", "没有这次导入")
+    if record.status != "pending":
+        raise ApiError(409, "conflict", "这次导入已经结束")
+    document = get_document(db, record.document_id)
+    rows = list_candidates(db, document.id)
+    accepted = 0
+    for row in rows:
+        if not row.selected:
+            row.status = "rejected"
+            continue
+        if row.duplicate_of:
+            row.calendar_event_id = row.duplicate_of
+            row.status = "accepted"
+            accepted += 1
+            continue
+        if row.import_target == "calendar":
+            if not row.event_date or not row.start_time:
+                row.selected = False
+                continue
+            start = _combine(row.event_date, row.start_time)
+            end = _combine(row.event_date, row.end_time) if row.end_time else None
+            created = create_event(
+                db,
+                EventIn(
+                    title=row.title,
+                    event_type=row.event_type,  # type: ignore[arg-type]
+                    start_at=start,
+                    end_at=end,
+                    location=row.location,
+                    origin="document",
+                    status="confirmed",
+                    source_label=document.original_name[:80],
+                    notes=row.excerpt,
+                ),
+                dedup_key=f"document:{row.id}",
+            )
+            row.calendar_event_id = created.event.id
+        else:
+            due = _combine(row.event_date, row.start_time) if row.event_date and row.start_time else None
+            created_todo = create_todo(
+                db,
+                TodoIn(title=row.title, detail=row.excerpt, category=row.exam_kind, due_at=due, priority="medium"),
+            )
+            row.todo_id = created_todo.id
+        row.status = "accepted"
+        accepted += 1
+    record.status = "confirmed"
+    record.accepted_count = accepted
+    record.confirmed_at = utcnow()
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def discard_import(db: Session, import_id: str) -> ImportRecord:
+    record = db.get(ImportRecord, import_id)
+    if record is None:
+        raise ApiError(404, "not_found", "没有这次导入")
+    if record.status != "pending":
+        raise ApiError(409, "conflict", "这次导入已经结束")
+    for row in list_candidates(db, record.document_id):
+        row.status = "rejected"
+        row.selected = False
+    record.status = "discarded"
+    record.accepted_count = 0
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def to_document_out(db: Session, document: UploadedDocument) -> DocumentOut:
+    record = get_import_for_document(db, document.id)
+    return DocumentOut(
+        id=document.id,
+        original_name=document.original_name,
+        media_type=document.media_type,
+        byte_size=document.byte_size,
+        status=document.status,  # type: ignore[arg-type]
+        error_message=document.error_message,
+        warning=document.warning,
+        extractor=document.extractor,
+        created_at=document.created_at,
+        import_id=record.id if record else None,
+        import_status=record.status if record else None,  # type: ignore[arg-type]
+        accepted_count=record.accepted_count if record else 0,
+        candidates=[to_candidate_out(row) for row in list_candidates(db, document.id)],
+    )
+
+
+def to_candidate_out(row: ExtractedEvent) -> ExtractedEventOut:
+    review = row.needs_review if isinstance(row.needs_review, list) else []
+    return ExtractedEventOut(
+        id=row.id,
+        title=row.title,
+        event_type=row.event_type,  # type: ignore[arg-type]
+        event_date=row.event_date,
+        start_time=row.start_time,
+        end_time=row.end_time,
+        location=row.location,
+        exam_kind=row.exam_kind,
+        date_text=row.date_text,
+        needs_review=[str(item) for item in review],
+        confidence=row.confidence,
+        status=row.status,  # type: ignore[arg-type]
+        selected=row.selected,
+        import_target=row.import_target,  # type: ignore[arg-type]
+        excerpt=row.excerpt,
+        duplicate_of=row.duplicate_of,
+        calendar_event_id=row.calendar_event_id,
+        todo_id=row.todo_id,
+    )
+
+
+def _candidate(document_id: str, import_id: str, draft: CandidateDraft, duplicate_of: str | None) -> ExtractedEvent:
+    return ExtractedEvent(
+        id=str(uuid4()),
+        document_id=document_id,
+        import_id=import_id,
+        title=draft.title,
+        event_type=draft.event_type,
+        event_date=draft.event_date.isoformat() if draft.event_date else None,
+        start_time=draft.start_time,
+        end_time=draft.end_time,
+        location=draft.location,
+        exam_kind=draft.exam_kind,
+        date_text=draft.date_text,
+        needs_review=draft.needs_review,
+        confidence=draft.confidence,
+        status="pending",
+        selected=duplicate_of is None,
+        import_target=draft.import_target,
+        excerpt=draft.excerpt,
+        duplicate_of=duplicate_of,
+    )
+
+
+def _duplicate_event(db: Session, draft: CandidateDraft) -> str | None:
+    if draft.event_date is None or draft.start_time is None:
+        return None
+    start = _combine(draft.event_date.isoformat(), draft.start_time)
+    title = _normal_title(draft.title)
+    rows = db.scalars(select(CalendarEvent).where(CalendarEvent.status.in_(("confirmed", "pending")))).all()
+    for row in rows:
+        if _normal_title(row.title) != title:
+            continue
+        if abs((as_utc(row.start_at) - start).total_seconds()) < 60:
+            return row.id
+    return None
+
+
+def _combine(event_date: str, clock_text: str) -> datetime:
+    parsed = _parse_user_date(event_date)
+    hour, minute = (int(part) for part in clock_text.split(":"))
+    local = datetime(parsed.year, parsed.month, parsed.day, hour, minute).astimezone()
+    return local.astimezone(timezone.utc)
+
+
+def _parse_user_date(value: str) -> date:
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is None:
+        raise ApiError(422, "validation_error", "日期需要是 YYYY-MM-DD")
+    year, month, day = (int(part) for part in value.split("-"))
+    try:
+        return date(year, month, day)
+    except ValueError as exc:
+        raise ApiError(422, "validation_error", "这个日期不存在") from exc
+
+
+def _parse_user_time(value: str, label: str) -> str | None:
+    if value == "":
+        return None
+    if re.fullmatch(r"\d{2}:\d{2}", value) is None:
+        raise ApiError(422, "validation_error", f"{label}需要是 HH:MM")
+    hour, minute = (int(part) for part in value.split(":"))
+    if hour > 23 or minute > 59:
+        raise ApiError(422, "validation_error", f"{label}不存在")
+    return value
+
+
+def _normal_title(value: str) -> str:
+    return "".join(value.split()).casefold()
+
+
+def _profile_id(db: Session) -> str | None:
+    return db.scalar(select(UserProfile.id).order_by(UserProfile.created_at))
+
+
+def _safe_path(settings: Settings, relative: str) -> Path:
+    root = (settings.data_dir / "uploads").resolve()
+    path = (settings.data_dir / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ApiError(400, "invalid_path", "文件路径无效")
+    return path
+
+
+def _source_text(drafts: list[CandidateDraft]) -> str:
+    return "\n".join(draft.excerpt for draft in drafts if draft.excerpt)
+
+
+def _fallback_text(data: bytes, suffix: str) -> str:
+    if suffix != ".pdf":
+        return ""
+    import pymupdf
+
+    try:
+        document = pymupdf.open(stream=data, filetype="pdf")
+    except Exception:
+        return ""
+    try:
+        return "\n".join(page.get_text("text") for page in document)[:20000]
+    finally:
+        document.close()
+
+
+def source_has_explicit_date(source: str, year: int, month: int, day: int) -> bool:
+    found = explicit_date(source)
+    return found == date(year, month, day)

@@ -1,0 +1,29 @@
+---
+description: 前端界面、交互与样式约定
+globs: src/renderer/**/*.{ts,tsx,css}
+alwaysApply: false
+---
+
+# 前端
+
+- 一个组件只负责一块界面。数据获取和展示分开。
+- 交互控件要有可访问的名称，状态不要只靠颜色区分。
+- 样式跟组件放在一起，不要写没有范围的全局覆盖。
+- 改完后在浏览器里点通受影响的流程，并检查空状态和错误状态。
+
+## 示例
+
+```tsx
+// 不好：页面里同时请求、拼 markup、改全局样式
+// 好：页面只组合区块；请求放在独立函数里；样式写在该区块上
+export function DaySchedule({ blocks }: { blocks: Block[] }) {
+  if (blocks.length === 0) return <p>今天还没有安排</p>;
+  return (
+    <ol>
+      {blocks.map((block) => (
+        <li key={block.id}>{block.title}</li>
+      ))}
+    </ol>
+  );
+}
+```

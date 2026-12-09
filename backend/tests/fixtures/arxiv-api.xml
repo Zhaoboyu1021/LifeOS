@@ -1,0 +1,70 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/sLG0txIUz7g/GKW7ibPhDY0NNSQ</id>
+  <title>arXiv Query: search_query=cat:cs.AI&amp;id_list=&amp;start=0&amp;max_results=2</title>
+  <updated>2026-12-09T00:27:50Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=cat:cs.AI&amp;start=0&amp;max_results=2&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>2</opensearch:itemsPerPage>
+  <opensearch:totalResults>217973</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2612.11716v1</id>
+    <title>EVATalk: Accurate and Diverse Speech-driven 3D Facial Animation Synthesis with Empirical Variational Autoencoders</title>
+    <updated>2026-12-07T18:59:56Z</updated>
+    <link href="https://arxiv.org/abs/2612.11716v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2612.11716v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Speech-driven 3D facial animation is a one-to-many problem. Speech largely determines the lip motion, whereas upper-face expressions and head pose vary freely. Deterministic methods cannot model this one-to-many mapping. Generative methods can, but they trade lip accuracy against sample diversity, and latency against animation quality. We propose EVATalk, which builds on the Empirical Variational Autoencoder (EVA) and samples continuous motion latents autoregressively from a learned, audio-conditioned prior. We find that a subset of our latents is largely specific to head, upper-face, or lip motion. Sampling these groups at their own temperatures, which we call latent-informed sampling, increases diversity without compromising lip accuracy. Experiments show that EVATalk reduces lip vertex error by 20% over DiffPoseTalk at similar diversity, and by 4% over ARTalk while generating 1.8$\times$ the expression diversity and 2.7$\times$ the head-pose diversity. Our streaming variant, EVATalk-RT, reduces latency 12$\times$ relative to ARTalk at the cost of 5% higher lip vertex error.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-12-07T18:59:56Z</published>
+    <arxiv:comment>Project page: https://anantarb.github.io/evatalk</arxiv:comment>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Ananta R. Bhattarai</name>
+    </author>
+    <author>
+      <name>Helge Rhodin</name>
+    </author>
+    <author>
+      <name>Vladislav Golyanik</name>
+    </author>
+    <author>
+      <name>Kaede Shiohara</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2612.11717v1</id>
+    <title>PointSplatV2: Query-Based Feed-Forward 4D Gaussian Reconstruction</title>
+    <updated>2026-12-07T18:59:56Z</updated>
+    <link href="https://arxiv.org/abs/2612.11717v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2612.11717v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>On-the-fly dynamic reconstruction is crucial for real-time spatial computing and immersive applications, requiring 4D representations that render stably from free viewpoints. Existing feed-forward methods rapidly reconstruct scenes by predicting Gaussian representations aligned with individual input observations, such as views or timesteps. This observation-wise discrete prediction prevents them from directly consolidating multi-view and temporal observations into a shared continuous, compact 4D representation, resulting in temporal flickering and redundant Gaussian primitives. Conversely, optimization-based methods achieve spatiotemporal consistency and compactness, but their costly per-scene optimization limits low-latency applications. To bridge this gap, we introduce PointSplatV2, a query-based feed-forward framework for reconstructing 4D Gaussians. Given multi-view temporal observations, PointSplatV2 first uses a multi-view image encoder to construct a latent field from the input frames. It then builds key-spatiotemporal queries that sparsely yet completely cover the spatial projection of the 4D scene at a key timestep. Each query then aggregates features from this latent field via cross-attention and directly decodes a 4D Gaussian representation. This simple yet effective formulation gathers temporal observations onto shared queries to avoid dense per-frame discrete prediction, and lets the continuous representation render stably across time. To extend this formulation to longer sequences, we introduce the Boundary-Aware Sequential Training (BAST) strategy, which enforces temporal coherence at sequence interfaces. Experiments show that PointSplatV2 outperforms the evaluated feed-forward 4D baseline in quality and compactness at low latency.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-12-07T18:59:56Z</published>
+    <arxiv:comment>Project Page: https://aigc3d.github.io/PointSplatV2</arxiv:comment>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Yujie Guo</name>
+    </author>
+    <author>
+      <name>Lingteng Qiu</name>
+    </author>
+    <author>
+      <name>Yihui Yang</name>
+    </author>
+    <author>
+      <name>Yudong Jin</name>
+    </author>
+    <author>
+      <name>Rui Peng</name>
+    </author>
+    <author>
+      <name>Zilong Dong</name>
+    </author>
+    <author>
+      <name>Xiaowei Zhou</name>
+    </author>
+  </entry>
+</feed>

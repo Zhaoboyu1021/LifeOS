@@ -1,0 +1,200 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+
+import { ApiError, chooseIdentity, fetchProfile, fetchSettings, fetchToday, saveProfile, saveSettings, saveTheme } from '@/lib/api'
+import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
+import { CalendarPage } from '@/pages/CalendarPage'
+import { CompetitionsPage } from '@/pages/CompetitionsPage'
+import { DocumentsPage } from '@/pages/DocumentsPage'
+import { InformationPage } from '@/pages/InformationPage'
+import { PapersPage } from '@/pages/PapersPage'
+import { ProfessionalPage } from '@/pages/ProfessionalPage'
+import { SettingsPage } from '@/pages/SettingsPage'
+import { StudentProfilePage } from '@/pages/StudentProfilePage'
+import { TodayPage } from '@/pages/TodayPage'
+import { TodosPage } from '@/pages/TodosPage'
+import { WelcomePage } from '@/pages/WelcomePage'
+import { Workbench, type PageId } from '@/shell/Workbench'
+import type { AppSettings, IdentityType, LifeOsSession, RecognitionSettings } from '@/types'
+
+function applyTheme(theme: AppSettings['theme']) {
+  const dark =
+    theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  document.documentElement.classList.toggle('dark', dark)
+}
+
+function useSession() {
+  return useQuery({
+    queryKey: ['session'],
+    queryFn: async () => {
+      if (!window.lifeos) throw new Error('找不到本机会话接口')
+      return window.lifeos.getSession()
+    },
+    retry: false,
+    staleTime: Infinity,
+  })
+}
+
+export function App() {
+  const sessionQuery = useSession()
+  if (sessionQuery.isLoading) return <LoadingBlock label="正在连接本地服务" />
+  if (sessionQuery.isError || !sessionQuery.data) {
+    return <ErrorBlock message={sessionQuery.error instanceof Error ? sessionQuery.error.message : '无法连接本地服务'} />
+  }
+  return <SignedIn session={sessionQuery.data} />
+}
+
+function SignedIn({ session }: { session: LifeOsSession }) {
+  const queryClient = useQueryClient()
+  const [page, setPage] = useState<PageId>('today')
+  const profileQuery = useQuery({
+    queryKey: ['profile'],
+    queryFn: () => fetchProfile(session),
+  })
+  const settingsQuery = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => fetchSettings(session),
+  })
+
+  useEffect(() => {
+    if (!settingsQuery.data) return
+    applyTheme(settingsQuery.data.theme)
+    if (settingsQuery.data.theme !== 'system') return
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => applyTheme('system')
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [settingsQuery.data])
+
+  const identityMutation = useMutation({
+    mutationFn: (identity: IdentityType | null) => chooseIdentity(session, identity),
+    onSuccess: (profile) => queryClient.setQueryData(['profile'], profile),
+  })
+  const profileMutation = useMutation({
+    mutationFn: (body: Record<string, unknown>) => saveProfile(session, body),
+    onSuccess: (profile) => queryClient.setQueryData(['profile'], profile),
+  })
+  const themeMutation = useMutation({
+    mutationFn: (theme: AppSettings['theme']) => saveTheme(session, theme),
+    onSuccess: (settings) => {
+      queryClient.setQueryData(['settings'], settings)
+      applyTheme(settings.theme)
+    },
+  })
+  const closeMutation = useMutation({
+    mutationFn: (windowClose: AppSettings['window_close']) => saveSettings(session, { window_close: windowClose }),
+    onSuccess: (settings) => queryClient.setQueryData(['settings'], settings),
+  })
+  const loginMutation = useMutation({
+    mutationFn: async (enabled: boolean) => {
+      const settings = await saveSettings(session, { open_at_login: enabled })
+      const os = window.lifeos?.setOpenAtLogin ? await window.lifeos.setOpenAtLogin(enabled) : null
+      return { settings, os }
+    },
+    onSuccess: ({ settings }) => queryClient.setQueryData(['settings'], settings),
+  })
+  const recognitionMutation = useMutation({
+    mutationFn: (recognition: RecognitionSettings) => saveSettings(session, { recognition }),
+    onSuccess: (settings) => queryClient.setQueryData(['settings'], settings),
+  })
+
+  if (profileQuery.isLoading || settingsQuery.isLoading) return <LoadingBlock label="正在读取本地数据" />
+  if (profileQuery.isError) {
+    return (
+      <ErrorBlock
+        message={profileQuery.error instanceof ApiError ? profileQuery.error.message : '读取画像失败'}
+        onRetry={() => void profileQuery.refetch()}
+      />
+    )
+  }
+  const profile = profileQuery.data
+  if (!profile) return <ErrorBlock message="没有读到画像" onRetry={() => void profileQuery.refetch()} />
+
+  if (!profile.onboarding_completed) {
+    if (profile.identity_type === 'professional') {
+      return (
+        <ProfessionalPage
+          pending={identityMutation.isPending}
+          error={identityMutation.error instanceof Error ? identityMutation.error.message : null}
+          onBack={() => identityMutation.mutate(null)}
+        />
+      )
+    }
+    if (profile.identity_type === 'student') {
+      return (
+        <StudentProfilePage
+          profile={profile}
+          pending={profileMutation.isPending || identityMutation.isPending}
+          error={
+            profileMutation.error instanceof Error
+              ? profileMutation.error.message
+              : identityMutation.error instanceof Error
+                ? identityMutation.error.message
+                : null
+          }
+          onSubmit={(body) => profileMutation.mutate(body)}
+          onBack={() => identityMutation.mutate(null)}
+        />
+      )
+    }
+    return (
+      <WelcomePage
+        pending={identityMutation.isPending}
+        error={identityMutation.error instanceof Error ? identityMutation.error.message : null}
+        onContinue={(identity) => identityMutation.mutate(identity)}
+      />
+    )
+  }
+
+  return (
+    <Workbench page={page} onPage={setPage} session={session}>
+      {page === 'today' ? <TodayGate session={session} /> : null}
+      {page === 'information' ? <InformationPage session={session} /> : null}
+      {page === 'competitions' ? <CompetitionsPage session={session} /> : null}
+      {page === 'papers' ? <PapersPage session={session} /> : null}
+      {page === 'calendar' ? <CalendarPage session={session} /> : null}
+      {page === 'todos' ? <TodosPage session={session} /> : null}
+      {page === 'documents' ? <DocumentsPage session={session} /> : null}
+      {page === 'settings' ? (
+        <SettingsPage
+          session={session}
+          theme={settingsQuery.data?.theme ?? 'system'}
+          windowClose={settingsQuery.data?.window_close ?? 'tray'}
+          openAtLogin={settingsQuery.data?.open_at_login ?? false}
+          loginState={loginMutation.data?.os ?? null}
+          recognition={settingsQuery.data?.recognition ?? { mode: 'local', base_url: null, model: null }}
+          pending={themeMutation.isPending || closeMutation.isPending || loginMutation.isPending || recognitionMutation.isPending}
+          error={
+            themeMutation.error instanceof Error
+              ? themeMutation.error.message
+              : closeMutation.error instanceof Error
+                ? closeMutation.error.message
+                : loginMutation.error instanceof Error
+                  ? loginMutation.error.message
+                  : recognitionMutation.error instanceof Error
+                    ? recognitionMutation.error.message
+                    : null
+          }
+          onTheme={(theme) => themeMutation.mutate(theme)}
+          onWindowClose={(behavior) => closeMutation.mutate(behavior)}
+          onOpenAtLogin={(enabled) => loginMutation.mutate(enabled)}
+          onRecognition={(recognition) => recognitionMutation.mutate(recognition)}
+        />
+      ) : null}
+    </Workbench>
+  )
+}
+
+function TodayGate({ session }: { session: LifeOsSession }) {
+  const todayQuery = useQuery({ queryKey: ['today'], queryFn: () => fetchToday(session) })
+  if (todayQuery.isLoading) return <LoadingBlock label="正在查询今天的记录" />
+  if (todayQuery.isError || !todayQuery.data) {
+    return (
+      <ErrorBlock
+        message={todayQuery.error instanceof ApiError ? todayQuery.error.message : '今日数据查询失败'}
+        onRetry={() => void todayQuery.refetch()}
+      />
+    )
+  }
+  return <TodayPage data={todayQuery.data} />
+}

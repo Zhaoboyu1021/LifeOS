@@ -1,0 +1,121 @@
+import { BookOpen, Calendar, CalendarDays, FileText, ListTodo, Newspaper, PanelLeft, Settings, Trophy } from 'lucide-react'
+import { useEffect, type ReactNode } from 'react'
+
+import { cn } from '@/lib/utils'
+import { SecretaryPanel } from '@/pages/SecretaryPanel'
+import { useUiStore } from '@/store'
+import type { LifeOsSession } from '@/types'
+
+export type PageId = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'documents' | 'settings'
+
+const items: { id: PageId; label: string; icon: typeof CalendarDays }[] = [
+  { id: 'today', label: '今日', icon: CalendarDays },
+  { id: 'information', label: '资讯', icon: Newspaper },
+  { id: 'competitions', label: '竞赛', icon: Trophy },
+  { id: 'papers', label: '科研', icon: BookOpen },
+  { id: 'calendar', label: '日历', icon: Calendar },
+  { id: 'todos', label: '待办', icon: ListTodo },
+  { id: 'documents', label: '文件', icon: FileText },
+  { id: 'settings', label: '设置', icon: Settings },
+]
+
+const titles: Record<PageId, string> = {
+  today: '今日工作台',
+  information: '资讯',
+  competitions: '竞赛',
+  papers: '科研',
+  calendar: '日历',
+  todos: '待办',
+  documents: '文件',
+  settings: '设置',
+}
+
+export function Workbench({
+  page,
+  onPage,
+  session,
+  children,
+}: {
+  page: PageId
+  onPage: (page: PageId) => void
+  session: LifeOsSession
+  children: ReactNode
+}) {
+  const collapsed = useUiStore((state) => state.collapsed)
+  const setCollapsed = useUiStore((state) => state.setCollapsed)
+  const secretaryOpen = useUiStore((state) => state.secretaryOpen)
+  const setSecretaryOpen = useUiStore((state) => state.setSecretaryOpen)
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 1180) setSecretaryOpen(false)
+      if (window.innerWidth < 960) setCollapsed(true)
+    }
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [setCollapsed, setSecretaryOpen])
+
+  return (
+    <div className="flex h-full bg-background">
+      <nav
+        aria-label="主导航"
+        className={cn('flex shrink-0 flex-col bg-sidebar', collapsed ? 'w-14' : 'w-60')}
+      >
+        <div className={cn('flex h-12 items-center px-4', collapsed && 'justify-center px-0')}>
+          {collapsed ? (
+            <span className="text-[13px] font-semibold tracking-tight">L</span>
+          ) : (
+            <span className="text-[15px] font-semibold tracking-tight">LifeOS</span>
+          )}
+        </div>
+        <div className="flex flex-1 flex-col gap-0.5 px-2 py-2">
+          {items.map((item) => {
+            const Icon = item.icon
+            const active = page === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => onPage(item.id)}
+                className={cn(
+                  'flex h-8 items-center gap-2.5 rounded-xl px-2.5 text-left text-[13px]',
+                  active ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)]' : 'text-foreground/80 hover:bg-black/5 dark:hover:bg-white/8',
+                  collapsed && 'justify-center px-0',
+                )}
+              >
+                <Icon aria-hidden="true" className={cn('size-4', active ? 'text-primary' : 'text-muted-foreground')} />
+                {collapsed ? <span className="sr-only">{item.label}</span> : item.label}
+              </button>
+            )
+          })}
+        </div>
+        <button
+          type="button"
+          className="m-2 flex h-8 items-center justify-center gap-2 rounded-xl text-[12px] text-muted-foreground hover:bg-black/5 dark:hover:bg-white/8"
+          onClick={() => setCollapsed(!collapsed)}
+        >
+          <PanelLeft aria-hidden="true" className="size-4" />
+          {collapsed ? <span className="sr-only">展开侧栏</span> : '收起侧栏'}
+        </button>
+      </nav>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="relative flex h-12 items-center justify-end border-b border-black/5 px-3 dark:border-white/8">
+          <span className="pointer-events-none absolute inset-x-0 text-center text-[13px] font-semibold">{titles[page]}</span>
+          <button
+            type="button"
+            className="relative z-10 h-7 rounded-full bg-muted px-3 text-[12px] text-foreground"
+            onClick={() => setSecretaryOpen(!secretaryOpen)}
+          >
+            {secretaryOpen ? '收起秘书' : '打开秘书'}
+          </button>
+        </header>
+        <div className="flex min-h-0 flex-1">
+          <div className="min-w-0 flex-1">{children}</div>
+          {secretaryOpen ? <SecretaryPanel session={session} /> : null}
+        </div>
+      </div>
+    </div>
+  )
+}
