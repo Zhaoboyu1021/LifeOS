@@ -7,7 +7,9 @@ import type {
   EventType,
   ExtractedCandidate,
   IdentityType,
+  InfoCategory,
   Occurrence,
+  Interest,
   Profile,
   TodoDetail,
   InformationRecord,
@@ -47,6 +49,21 @@ export async function apiRequest<T>(session: Session, path: string, init?: Reque
     throw new ApiError(body?.error?.message ?? '请求失败', response.status)
   }
   return (await response.json()) as T
+}
+
+export function fetchInterests(session: Session) {
+  return apiRequest<{ items: Interest[] }>(session, '/api/v1/interests')
+}
+
+export function addInterest(session: Session, value: string) {
+  return apiRequest<Interest>(session, '/api/v1/interests', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'custom', value, origin: 'explicit' }),
+  })
+}
+
+export function deleteInterest(session: Session, interestId: string) {
+  return apiRequest<{ status: string }>(session, `/api/v1/interests/${interestId}`, { method: 'DELETE' })
 }
 
 export function fetchProfile(session: Session) {
@@ -144,6 +161,7 @@ export function saveTodo(
     priority: TodoDetail['priority']
     category: string | null
     due_at: string | null
+    recurrence_rule?: TodoDetail['recurrence_rule']
     parent_id?: string | null
     detail?: string | null
     status?: 'open' | 'done'
@@ -191,10 +209,17 @@ export function updateCandidate(session: Session, candidateId: string, patch: Pa
   })
 }
 
-export function confirmImport(session: Session, importId: string) {
-  return apiRequest<{ id: string; status: string; accepted_count: number }>(session, `/api/v1/imports/${importId}/confirm`, {
-    method: 'POST',
-  })
+export function confirmImport(session: Session, importId: string, replace = false) {
+  const query = replace ? '?replace=true' : ''
+  return apiRequest<{ id: string; status: string; accepted_count: number }>(
+    session,
+    `/api/v1/imports/${importId}/confirm${query}`,
+    { method: 'POST' },
+  )
+}
+
+export function deleteDocument(session: Session, documentId: string) {
+  return apiRequest<{ status: string }>(session, `/api/v1/documents/${documentId}`, { method: 'DELETE' })
 }
 
 export function discardImport(session: Session, importId: string) {
@@ -211,12 +236,33 @@ export function createSource(session: Session, body: Omit<SourceRecord, 'id' | '
   return apiRequest<SourceRecord>(session, '/api/v1/sources', { method: 'POST', body: JSON.stringify(body) })
 }
 
+export function deleteSource(session: Session, sourceId: string) {
+  return apiRequest<{ status: string }>(session, `/api/v1/sources/${sourceId}`, { method: 'DELETE' })
+}
+
+export function deleteInformation(session: Session, itemId: string) {
+  return apiRequest<{ status: string }>(session, `/api/v1/information/${itemId}`, { method: 'DELETE' })
+}
+
 export function refreshSource(session: Session, sourceId: string) {
   return apiRequest<{ status: 'ok' | 'error'; error: string | null; inserted: number; items: InformationRecord[] }>(
     session,
     `/api/v1/sources/${sourceId}/fetch`,
     { method: 'POST' },
   )
+}
+
+export function searchInformation(session: Session, q: string, filters: { major?: string; role?: string } = {}) {
+  return apiRequest<{
+    category: InfoCategory
+    error: string | null
+    note: string | null
+    inserted: number
+    items: InformationRecord[]
+  }>(session, '/api/v1/information/search', {
+    method: 'POST',
+    body: JSON.stringify({ q, major: filters.major ?? '', role: filters.role ?? '' }),
+  })
 }
 
 export function fetchInformation(session: Session, params: { category?: string; q?: string }) {

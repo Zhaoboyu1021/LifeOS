@@ -6,8 +6,8 @@ from pathlib import Path
 import pymupdf
 from openpyxl import load_workbook
 
-from app.files.ocr import OcrError, recognize_image
-from app.files.parse_schedule import CandidateDraft, parse_free_text, parse_table
+from app.files.ocr import OcrError, recognize_cells
+from app.files.parse_schedule import CandidateDraft, drafts_from_cells, parse_free_text, parse_table
 
 PDF_TEXT_MINIMUM = 20
 
@@ -63,10 +63,10 @@ def _pdf(data: bytes, event_type: str, cache_dir: Path, work_dir: Path) -> tuple
             pixmap = document[0].get_pixmap(matrix=pymupdf.Matrix(2, 2))
             pixmap.save(str(image))
             try:
-                text = recognize_image(image, cache_dir)
+                cells = recognize_cells(image, cache_dir)
             except OcrError as exc:
                 raise ExtractError(str(exc)) from exc
-            drafts = parse_free_text(text, event_type)
+            drafts = _drafts_from_ocr(cells, event_type)
             extractor = "ocr"
             warning = "这份 PDF 几乎没有文本层，候选来自本地 OCR。"
         return extractor, drafts, warning
@@ -103,7 +103,17 @@ def _image(
     image = work_dir / f"upload{suffix}"
     image.write_bytes(data)
     try:
-        text = recognize_image(image, cache_dir)
+        cells = recognize_cells(image, cache_dir)
     except OcrError as exc:
         raise ExtractError(str(exc)) from exc
-    return "ocr", parse_free_text(text, event_type), "候选来自本地 OCR，请对照原图核对。"
+    return "ocr", _drafts_from_ocr(cells, event_type), "候选来自本地 OCR，请对照原图核对。"
+
+
+def _drafts_from_ocr(
+    cells: list[tuple[str, float, float, float, float]],
+    event_type: str,
+) -> list[CandidateDraft]:
+    drafts = drafts_from_cells(cells, event_type)
+    if drafts:
+        return drafts
+    return parse_free_text("\n".join(cell[0] for cell in cells), event_type)

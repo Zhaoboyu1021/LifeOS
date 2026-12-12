@@ -9,18 +9,18 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.calendar_service import create_event
+from app.calendar_service import DEFAULT_COLORS, create_event, delete_event, update_event
 from app.config import Settings
 from app.ai.secrets import model_key
 from app.errors import ApiError
 from app.files.extract import ExtractError, extract_document
 from app.files.multimodal import recognize_multimodal
 from app.files.parse_schedule import CandidateDraft, explicit_date
-from app.models import CalendarEvent, ExtractedEvent, ImportRecord, UploadedDocument, UserProfile, utcnow
-from app.recurrence import as_utc
+from app.models import CalendarEvent, ExtractedEvent, ImportRecord, TodoItem, UploadedDocument, UserProfile, utcnow
+from app.recurrence import RULES, as_utc
 from app.schemas import DocumentOut, EventIn, ExtractedEventOut, ExtractedEventPatch, TodoIn
 from app.services import read_settings
-from app.todo_service import create_todo
+from app.todo_service import create_todo, delete_todo, update_todo
 
 ALLOWED = {
     ".pdf": "application/pdf",
@@ -167,8 +167,8 @@ def update_candidate(db: Session, candidate_id: str, payload: ExtractedEventPatc
     if row is None:
         raise ApiError(404, "not_found", "没有这条候选")
     record = db.get(ImportRecord, row.import_id)
-    if record is None or record.status != "pending":
-        raise ApiError(409, "conflict", "这次导入已经结束")
+    if record is None:
+        raise ApiError(404, "not_found", "没有这次导入")
     review = set(row.needs_review if isinstance(row.needs_review, list) else [])
     if payload.title is not None:
         title = payload.title.strip()
@@ -205,6 +205,8 @@ def update_candidate(db: Session, candidate_id: str, payload: ExtractedEventPatc
             review.discard("location")
     if payload.import_target is not None:
         row.import_target = payload.import_target
+    if "recurrence_rule" in payload.model_fields_set:
+        row.recurrence_rule = payload.recurrence_rule if payload.recurrence_rule in RULES else None
     if payload.selected is not None:
         row.selected = payload.selected
     if row.start_time and row.end_time and row.end_time <= row.start_time:
@@ -216,55 +218,28 @@ def update_candidate(db: Session, candidate_id: str, payload: ExtractedEventPatc
     return row
 
 
-def confirm_import(db: Session, import_id: str) -> ImportRecord:
+def confirm_import(db: Session, import_id: str, *, replace: bool = False) -> ImportRecord:
     record = db.get(ImportRecord, import_id)
     if record is None:
         raise ApiError(404, "not_found", "没有这次导入")
-    if record.status != "pending":
-        raise ApiError(409, "conflict", "这次导入已经结束")
     document = get_document(db, record.document_id)
     rows = list_candidates(db, document.id)
+    missing_dates = [
+        row.title
+        for row in rows
+        if row.selected
+        and not row.duplicate_of
+        and _includes_calendar(row.import_target)
+        and not row.event_date
+        and (replace or not row.calendar_event_id)
+    ]
+    if missing_dates:
+        names = "、".join(missing_dates)
+        raise ApiError(422, "validation_error", f"这些项目选择了日历，请先填写日期：{names}")
     accepted = 0
     for row in rows:
-        if not row.selected:
-            row.status = "rejected"
-            continue
-        if row.duplicate_of:
-            row.calendar_event_id = row.duplicate_of
-            row.status = "accepted"
+        if _write_candidate(db, document, row, replace=replace):
             accepted += 1
-            continue
-        if row.import_target == "calendar":
-            if not row.event_date or not row.start_time:
-                row.selected = False
-                continue
-            start = _combine(row.event_date, row.start_time)
-            end = _combine(row.event_date, row.end_time) if row.end_time else None
-            created = create_event(
-                db,
-                EventIn(
-                    title=row.title,
-                    event_type=row.event_type,  # type: ignore[arg-type]
-                    start_at=start,
-                    end_at=end,
-                    location=row.location,
-                    origin="document",
-                    status="confirmed",
-                    source_label=document.original_name[:80],
-                    notes=row.excerpt,
-                ),
-                dedup_key=f"document:{row.id}",
-            )
-            row.calendar_event_id = created.event.id
-        else:
-            due = _combine(row.event_date, row.start_time) if row.event_date and row.start_time else None
-            created_todo = create_todo(
-                db,
-                TodoIn(title=row.title, detail=row.excerpt, category=row.exam_kind, due_at=due, priority="medium"),
-            )
-            row.todo_id = created_todo.id
-        row.status = "accepted"
-        accepted += 1
     record.status = "confirmed"
     record.accepted_count = accepted
     record.confirmed_at = utcnow()
@@ -325,6 +300,7 @@ def to_candidate_out(row: ExtractedEvent) -> ExtractedEventOut:
         status=row.status,  # type: ignore[arg-type]
         selected=row.selected,
         import_target=row.import_target,  # type: ignore[arg-type]
+        recurrence_rule=row.recurrence_rule if row.recurrence_rule in RULES else None,  # type: ignore[arg-type]
         excerpt=row.excerpt,
         duplicate_of=row.duplicate_of,
         calendar_event_id=row.calendar_event_id,
@@ -367,6 +343,204 @@ def _duplicate_event(db: Session, draft: CandidateDraft) -> str | None:
         if abs((as_utc(row.start_at) - start).total_seconds()) < 60:
             return row.id
     return None
+
+
+def delete_document(db: Session, settings: Settings, document_id: str) -> None:
+    document = get_document(db, document_id)
+    path = _safe_path(settings, document.stored_path)
+    if path.exists():
+        path.unlink()
+    db.delete(document)
+    db.commit()
+
+
+def _write_candidate(db: Session, document: UploadedDocument, row: ExtractedEvent, *, replace: bool) -> bool:
+    wants_calendar = row.selected and _includes_calendar(row.import_target)
+    wants_todo = row.selected and _includes_todo(row.import_target)
+    placed = bool(row.calendar_event_id or row.todo_id)
+    if placed and not replace:
+        if wants_calendar and not row.calendar_event_id:
+            _ensure_calendar(db, document, row, update_existing=False)
+        if wants_todo and not row.todo_id:
+            _ensure_todo(db, row, update_existing=False)
+        row.status = "accepted" if row.selected else "rejected"
+        return row.selected
+    if wants_calendar:
+        _ensure_calendar(db, document, row, update_existing=True)
+    elif row.calendar_event_id:
+        _drop_owned_event(db, row)
+    if wants_todo:
+        _ensure_todo(db, row, update_existing=True)
+    elif row.todo_id:
+        _drop_todo(db, row)
+    row.status = "accepted" if row.selected else "rejected"
+    return row.selected
+
+
+LABEL_COLORS = ("#007aff", "#ff9500", "#af52de", "#34c759", "#5ac8fa", "#8e8e93")
+
+
+def _course_name(value: str) -> str:
+    return "".join(re.sub(r"\[[^\]]+\]", "", value).split())
+
+
+def _same_course(left: str, right: str) -> bool:
+    first = _course_name(left)
+    second = _course_name(right)
+    if len(first) < 2 or len(second) < 2:
+        return False
+    if first == second:
+        return True
+    short, long = (first, second) if len(first) <= len(second) else (second, first)
+    return len(short) >= 4 and short in long
+
+
+def _label_color(title: str) -> str:
+    name = _course_name(title) or title
+    return LABEL_COLORS[sum(ord(char) for char in name) % len(LABEL_COLORS)]
+
+
+def _event_payload(document: UploadedDocument, row: ExtractedEvent) -> EventIn:
+    start, end, all_day = _calendar_times(row)
+    return EventIn(
+        title=row.title,
+        event_type=row.event_type,  # type: ignore[arg-type]
+        start_at=start,
+        end_at=end,
+        all_day=all_day,
+        location=row.location,
+        origin="document",
+        status="confirmed",
+        source_label=document.original_name[:80],
+        notes=row.excerpt,
+        color=_label_color(row.title),
+        recurrence_rule=row.recurrence_rule if row.recurrence_rule in RULES else None,  # type: ignore[arg-type]
+    )
+
+
+def _same_day_subjects(db: Session, row: ExtractedEvent) -> list[CalendarEvent]:
+    if not row.event_date:
+        return []
+    day = _parse_user_date(row.event_date)
+    matches: list[CalendarEvent] = []
+    for event in db.scalars(select(CalendarEvent).where(CalendarEvent.status == "confirmed")).all():
+        if not _same_course(event.title, row.title):
+            continue
+        start = as_utc(event.start_at).astimezone()
+        if (start.year, start.month, start.day) == (day.year, day.month, day.day):
+            matches.append(event)
+    return matches
+
+
+def _worth_keeping(event: CalendarEvent, incoming: str) -> bool:
+    if event.origin == "user" or event.color != DEFAULT_COLORS["exam"]:
+        return True
+    return len(_course_name(event.title)) + 1 < len(_course_name(incoming))
+
+
+def _fill_existing(db: Session, event: CalendarEvent, payload: EventIn, *, keep_label: bool) -> None:
+    if keep_label and _worth_keeping(event, payload.title):
+        changes: dict[str, object] = {"title": event.title, "color": event.color, "origin": event.origin}
+        if event.recurrence_rule in RULES and payload.recurrence_rule is None:
+            changes["recurrence_rule"] = event.recurrence_rule
+        payload = payload.model_copy(update=changes)
+    elif event.color != DEFAULT_COLORS.get(event.event_type):
+        payload = payload.model_copy(update={"color": event.color})
+    update_event(db, event.id, payload)
+
+
+def _ensure_calendar(db: Session, document: UploadedDocument, row: ExtractedEvent, *, update_existing: bool) -> None:
+    payload = _event_payload(document, row)
+    owned = _owned_event(db, row)
+    matches = _same_day_subjects(db, row)
+    preferred = _preferred_label(matches, owned.id if owned is not None else None)
+    if preferred is not None:
+        _fill_existing(db, preferred, payload, keep_label=True)
+        removed: set[str] = set()
+        for extra in matches:
+            if extra.id == preferred.id or extra.origin != "document" or extra.id in removed:
+                continue
+            delete_event(db, extra.id)
+            removed.add(extra.id)
+        if owned is not None and owned.id != preferred.id and owned.id not in removed:
+            delete_event(db, owned.id)
+        row.calendar_event_id = preferred.id
+        return
+    if update_existing and owned is not None:
+        _fill_existing(db, owned, payload, keep_label=False)
+        return
+    if row.calendar_event_id and db.get(CalendarEvent, row.calendar_event_id) is not None:
+        return
+    if row.duplicate_of and db.get(CalendarEvent, row.duplicate_of) is not None:
+        row.calendar_event_id = row.duplicate_of
+        return
+    created = create_event(db, payload, dedup_key=f"document:{row.id}")
+    row.calendar_event_id = created.event.id
+
+
+def _preferred_label(matches: list[CalendarEvent], owned_id: str | None) -> CalendarEvent | None:
+    others = [event for event in matches if event.id != owned_id]
+    if not others:
+        return None
+    return sorted(others, key=lambda event: (event.origin != "user", event.color == DEFAULT_COLORS["exam"], len(event.title)))[0]
+
+
+def _ensure_todo(db: Session, row: ExtractedEvent, *, update_existing: bool) -> None:
+    due = _combine(row.event_date, row.start_time) if row.event_date and row.start_time else None
+    payload = TodoIn(
+        title=row.title,
+        detail=row.excerpt,
+        category=row.exam_kind,
+        due_at=due,
+        priority="medium",
+        recurrence_rule=row.recurrence_rule if row.recurrence_rule in RULES else None,  # type: ignore[arg-type]
+    )
+    if update_existing and row.todo_id and db.get(TodoItem, row.todo_id) is not None:
+        update_todo(db, row.todo_id, payload)
+        return
+    if row.todo_id and db.get(TodoItem, row.todo_id) is not None:
+        return
+    created = create_todo(db, payload)
+    row.todo_id = created.id
+
+
+def _owned_event(db: Session, row: ExtractedEvent) -> CalendarEvent | None:
+    if not row.calendar_event_id:
+        return None
+    event = db.get(CalendarEvent, row.calendar_event_id)
+    if event is None or event.dedup_key != f"document:{row.id}":
+        return None
+    return event
+
+
+def _drop_owned_event(db: Session, row: ExtractedEvent) -> None:
+    event = _owned_event(db, row)
+    if event is not None:
+        delete_event(db, event.id)
+    row.calendar_event_id = None
+
+
+def _drop_todo(db: Session, row: ExtractedEvent) -> None:
+    if row.todo_id and db.get(TodoItem, row.todo_id) is not None:
+        delete_todo(db, row.todo_id)
+    row.todo_id = None
+
+
+def _includes_calendar(target: str) -> bool:
+    return target in ("calendar", "both")
+
+
+def _includes_todo(target: str) -> bool:
+    return target in ("todo", "both")
+
+
+def _calendar_times(row: ExtractedEvent) -> tuple[datetime, datetime | None, bool]:
+    if not row.event_date:
+        raise ApiError(422, "validation_error", f"「{row.title}」选择了日历，请先填写日期")
+    if row.start_time:
+        end = _combine(row.event_date, row.end_time) if row.end_time else None
+        return _combine(row.event_date, row.start_time), end, False
+    return _combine(row.event_date, "00:00"), None, True
 
 
 def _combine(event_date: str, clock_text: str) -> datetime:

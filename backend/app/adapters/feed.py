@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -32,6 +33,10 @@ class RawItem:
     direction: str | None = None
     registration_deadline: datetime | None = None
     event_start: datetime | None = None
+    event_end: datetime | None = None
+    organizer: str | None = None
+    location: str | None = None
+    detail_read: bool = False
     field_status: list[str] = field(default_factory=list)
 
 
@@ -250,3 +255,200 @@ def parse_html_listing(payload: str, page_url: str, limit: int = 20) -> list[Raw
         if len(found) >= limit:
             break
     return found
+
+
+def _clean_listing_title(value: str) -> str:
+    text = html.unescape(value)
+    text = "".join(ch for ch in text if not "\ue000" <= ch <= "\uf8ff")
+    return " ".join(text.split())
+
+
+class _JobTitles(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "a":
+            return
+        data = {key: value or "" for key, value in attrs}
+        classes = data.get("class", "").split()
+        href = data.get("href", "")
+        if "title" not in classes and "/intern/" not in href:
+            return
+        title = _clean_listing_title(data.get("title") or "")
+        if len(title) < 4 or not href:
+            return
+        self.found.append((title, href))
+
+
+def parse_internship_listing(payload: str, page_url: str, limit: int = 15) -> list[RawItem]:
+    parser = _JobTitles()
+    parser.feed(payload)
+    parser.close()
+    found: list[RawItem] = []
+    seen: set[str] = set()
+    for title, href in parser.found:
+        absolute = urljoin(page_url, href).split("?", 1)[0]
+        target = urlparse(absolute)
+        page = urlparse(page_url)
+        if target.scheme not in {"http", "https"} or target.netloc != page.netloc:
+            continue
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        found.append(
+            RawItem(
+                external_id=absolute,
+                title=title[:300],
+                summary=None,
+                canonical_url=absolute,
+                published_at=None,
+            )
+        )
+        if len(found) >= limit:
+            break
+    return found
+
+
+ARTICLE_STOP = ("前一篇", "相关文章", "竞赛主办单位", "@1992")
+MEETING_RANGE = re.compile(
+    r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[-–~到至]\s*(\d{1,2})\s*日"
+)
+PUBLISHED_STAMP = re.compile(r"(20\d{2})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})")
+
+
+class _Lines(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self.skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"script", "style"}:
+            self.skip += 1
+        if tag in {"p", "div", "br", "li", "h1", "h2", "tr"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style"} and self.skip:
+            self.skip -= 1
+        if tag in {"p", "div", "li", "h1", "h2", "tr"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self.skip == 0:
+            self.parts.append(data)
+
+
+def page_lines(payload: str) -> list[str]:
+    parser = _Lines()
+    parser.feed(payload)
+    parser.close()
+    return [line.strip() for line in "".join(parser.parts).splitlines() if line.strip()]
+
+
+def article_body(payload: str, title: str) -> str:
+    lines = page_lines(payload)
+    needle = title.strip()[:16]
+    start = None
+    if needle:
+        for index, line in enumerate(lines):
+            if needle in line:
+                start = index
+                break
+    if start is None:
+        return ""
+    body: list[str] = []
+    for line in lines[start:]:
+        if any(line.startswith(word) for word in ARTICLE_STOP):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def _labeled(text: str, label: str) -> str | None:
+    match = re.search(rf"{re.escape(label)}(?!方)[：:]\s*([^\n]{{2,80}})", text)
+    if match is None:
+        return None
+    value = " ".join(match.group(1).split())
+    value = re.split(r"[。；;]", value, maxsplit=1)[0].strip(" ：:，,")
+    if len(value) < 2:
+        return None
+    return value[:80]
+
+
+def _meeting_span(text: str) -> tuple[datetime | None, datetime | None]:
+    for match in MEETING_RANGE.finditer(text):
+        window = text[max(0, match.start() - 16) : match.end() + 8]
+        if not any(word in window for word in ("会议", "举行", "将于")):
+            continue
+        year, month = int(match.group(1)), int(match.group(2))
+        start = _safe_date(year, month, int(match.group(3)))
+        if start is None:
+            continue
+        end = _safe_date(year, month, int(match.group(4)))
+        if end is not None and end < start:
+            end = None
+        return start, end
+    return None, None
+
+
+def _lead(text: str) -> str | None:
+    kept: list[str] = []
+    skipped_title = False
+    for line in text.splitlines():
+        if not line or line.startswith("作者") or PUBLISHED_STAMP.fullmatch(line):
+            continue
+        if not skipped_title and "。" not in line and len(line) <= 40:
+            skipped_title = True
+            continue
+        skipped_title = True
+        kept.append(line)
+    sentences = [part.strip() for part in re.findall(r"[^。]+。", " ".join(kept))]
+    picked: list[str] = []
+    for sentence in sentences:
+        if re.match(r"^[一二三四五六七八九十]、", sentence) or sentence.startswith("主办"):
+            break
+        if len(re.findall(r"[\u4e00-\u9fff]", sentence)) < 12:
+            continue
+        picked.append(sentence)
+        if sum(len(item) for item in picked) >= 70:
+            break
+    if picked:
+        return "".join(picked)
+    leftover = " ".join(kept)
+    if len(re.findall(r"[\u4e00-\u9fff]", leftover)) < 12:
+        return None
+    return leftover[:400]
+
+
+def _published_stamp(text: str) -> datetime | None:
+    match = PUBLISHED_STAMP.search(text)
+    if match is None:
+        return None
+    found = _safe_date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    if found is None:
+        return None
+    try:
+        return found.replace(hour=int(match.group(4)), minute=int(match.group(5)))
+    except ValueError:
+        return found
+
+
+def contest_details(text: str) -> dict[str, datetime | str | None]:
+    location = _labeled(text, "报到地点") or _labeled(text, "会议地点") or _labeled(text, "地点")
+    if location is None:
+        found = re.search(r"在([\u4e00-\u9fff]{2,16}市[\u4e00-\u9fff]{0,12})举行", text)
+        location = found.group(1) if found else None
+    start, end = _meeting_span(text)
+    deadline, labeled_start = explicit_dates(text)
+    return {
+        "organizer": _labeled(text, "主办"),
+        "location": location,
+        "registration_deadline": deadline,
+        "event_start": start or labeled_start,
+        "event_end": end,
+        "summary": clip(_lead(text), 400),
+        "published_at": _published_stamp(text),
+    }

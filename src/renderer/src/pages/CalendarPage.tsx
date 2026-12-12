@@ -242,6 +242,8 @@ export function CalendarPage({ session }: { session: LifeOsSession }) {
               headerToolbar={{ left: 'prev,next today', center: 'title', right: 'dayGridMonth,timeGridWeek,timeGridDay' }}
               locale={zhCn}
               height="100%"
+              eventDisplay="block"
+              views={{ dayGridMonth: { displayEventTime: false } }}
               events={(eventsQuery.data?.items ?? []).map((item) => ({
                 id: `${item.event_id}@${item.start_at}`,
                 title: item.title,

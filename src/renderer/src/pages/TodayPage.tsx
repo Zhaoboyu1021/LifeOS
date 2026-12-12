@@ -27,12 +27,12 @@ export function TodayPage({ data }: { data: DashboardToday }) {
       <h1 className="mt-1 text-[28px] leading-9 font-semibold tracking-tight">{greeting}</h1>
       <p className="mt-2 text-[13px] text-muted-foreground">以下内容来自本机数据库。没有记录时会保持空白。</p>
       <div className="mt-6 grid gap-3 lg:grid-cols-2">
-        <Section title="今日课程与考试" empty="今天还没有课程或考试">
+        <Section title="最近的课程与考试" empty="最近还没有课程或考试">
           {data.courses_and_exams.length === 0
-            ? '今天还没有课程或考试'
+            ? '最近还没有课程或考试'
             : data.courses_and_exams.map((item) => (
                 <p key={item.id}>
-                  {formatWhen(item.start_at)} {item.title}
+                  {formatWhen(item.start_at)} {item.event_type === 'exam' ? '考试' : '课程'} {item.title}
                 </p>
               ))}
         </Section>

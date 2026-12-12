@@ -38,6 +38,15 @@ if observations.isEmpty {
 }
 for observation in observations {
     if let text = observation.topCandidates(1).first?.string {
-        print(text)
+        let box = observation.boundingBox
+        let line = String(
+            format: "%.5f\t%.5f\t%.5f\t%.5f\t%@",
+            box.origin.x,
+            box.origin.y,
+            box.size.width,
+            box.size.height,
+            text
+        )
+        print(line)
     }
 }

@@ -29,6 +29,13 @@ def ranges_overlap(left_start: datetime, left_end: datetime, right_start: dateti
     return left_start < right_end and right_start < left_end
 
 
+def next_occurrence(value: datetime, rule: str) -> datetime:
+    value = as_utc(value)
+    if rule not in RULES:
+        return value
+    return _shift(value, rule, 1)
+
+
 def _shift(origin: datetime, rule: str, index: int) -> datetime:
     if rule == "FREQ=DAILY":
         return origin + timedelta(days=index)

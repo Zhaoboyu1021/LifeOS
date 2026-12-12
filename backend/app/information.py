@@ -8,8 +8,24 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.adapters.feed import FeedError, RawItem, explicit_dates, parse_feed, parse_html_listing
-from app.adapters.http_source import FetchError, arxiv_query_url, http_get, require_public_http
+from app.adapters.feed import (
+    FeedError,
+    RawItem,
+    article_body,
+    contest_details,
+    explicit_dates,
+    parse_feed,
+    parse_html_listing,
+    parse_internship_listing,
+)
+from app.adapters.http_source import (
+    FetchError,
+    arxiv_query_url,
+    http_get,
+    internship_listing_url,
+    require_public_http,
+    web_search_url,
+)
 from app.calendar_service import create_event, to_event_out
 from app.errors import ApiError
 from app.models import (
@@ -32,8 +48,34 @@ CATEGORIES = (
     "summer_school",
     "exchange",
     "campus",
+    "scholarship",
+    "postgraduate",
+    "conference",
+    "career",
+    "language",
+    "club",
+    "policy",
+    "opensource",
     "custom",
 )
+CATEGORY_LABELS = {
+    "competition": "学科竞赛",
+    "research": "科研前沿",
+    "internship": "实习招聘",
+    "lecture": "学术讲座",
+    "summer_school": "暑期学校",
+    "exchange": "海外交流",
+    "campus": "校园通知",
+    "scholarship": "奖学金",
+    "postgraduate": "升学考研",
+    "conference": "学术会议",
+    "career": "职业发展",
+    "language": "语言考试",
+    "club": "校园活动",
+    "policy": "政策通知",
+    "opensource": "开源项目",
+    "custom": "自定义",
+}
 SOURCE_TYPES = ("official_api", "rss", "web", "arxiv")
 CREDIBILITY = ("high", "medium", "low", "unknown")
 UNCONFIRMED_FIELDS = (
@@ -112,12 +154,32 @@ def delete_source(db: Session, source_id: str) -> None:
     db.commit()
 
 
+def delete_information_item(db: Session, item_id: str) -> None:
+    row = db.get(InformationItem, item_id)
+    if row is None:
+        raise ApiError(404, "not_found", "没有这条资讯")
+    if row.source_id and row.external_id:
+        source = db.get(InformationSource, row.source_id)
+        if source is not None and isinstance(source.config, dict):
+            config = dict(source.config)
+            excluded = [item for item in config.get("excluded_external_ids") or [] if isinstance(item, str) and item]
+            if row.external_id not in excluded:
+                excluded.append(row.external_id)
+            config["excluded_external_ids"] = excluded[-200:]
+            source.config = config
+    db.delete(row)
+    db.commit()
+
+
 def refresh_source(db: Session, source_id: str, getter=None) -> tuple[InformationSource, int, int]:
     source = _source(db, source_id)
     fetch = getter or http_get
     try:
         payload = fetch(_request_url(source))
         items = _parse(source, payload)
+        items, note = _select_web_items(source, items)
+        if source.category == "competition" and source.source_type == "web":
+            items = _read_contest_pages(items, fetch)
     except (FetchError, FeedError) as exc:
         source.last_status = "error"
         source.last_error = str(exc)[:300]
@@ -125,7 +187,25 @@ def refresh_source(db: Session, source_id: str, getter=None) -> tuple[Informatio
         db.commit()
         db.refresh(source)
         return source, 0, 0
+    if _web_query(source) and not items and note:
+        _drop_replaced_results(db, source, [])
+        _remember_filter_note(source, note)
+        source.last_status = "ok"
+        source.last_error = None
+        source.last_fetched_at = utcnow()
+        db.commit()
+        db.refresh(source)
+        return source, 0, 0
+    if _web_query(source) and not items:
+        source.last_status = "error"
+        source.last_error = "这次没有搜到公开页面，已保留原来的条目"
+        source.last_fetched_at = utcnow()
+        db.commit()
+        db.refresh(source)
+        return source, 0, 0
     inserted, updated = _apply(db, source, items)
+    _drop_replaced_results(db, source, items)
+    _remember_filter_note(source, note)
     source.last_status = "ok"
     source.last_error = None
     source.last_fetched_at = utcnow()
@@ -161,6 +241,26 @@ def refresh_due(db: Session, getter=http_get) -> str:
     return "；".join(messages)[:500] if messages else "没有到点的信息源"
 
 
+SEARCH_QUERIES = {
+    "就业": ("all:career OR all:employment", "career"),
+    "职业发展": ("all:career", "career"),
+    "机器学习": ('all:"machine learning"', "research"),
+    "深度学习": ('all:"deep learning"', "research"),
+    "人工智能": ("cat:cs.AI", "research"),
+    "自然语言处理": ('all:"natural language processing"', "research"),
+    "计算机视觉": ('all:"computer vision"', "research"),
+    "数学建模": ('all:"mathematical modeling"', "competition"),
+    "考研": ("all:graduate", "postgraduate"),
+    "升学考研": ("all:graduate", "postgraduate"),
+    "奖学金": ("all:scholarship", "scholarship"),
+    "学术会议": ("all:conference", "conference"),
+    "开源项目": ("all:open source", "opensource"),
+    "语言考试": ("all:IELTS OR all:TOEFL", "language"),
+    "雅思": ("all:IELTS", "language"),
+    "托福": ("all:TOEFL", "language"),
+}
+
+
 def list_information(
     db: Session,
     *,
@@ -169,21 +269,26 @@ def list_information(
     include_hidden: bool,
 ) -> list[tuple[InformationItem, int, str]]:
     rows = list(db.scalars(select(InformationItem).where(InformationItem.source_id.is_not(None))).all())
+    sources = {row.id: row for row in db.scalars(select(InformationSource)).all()}
     interests = _interests(db)
-    ranked: list[tuple[int, datetime | None, str, str, InformationItem]] = []
+    ranked: list[tuple] = []
     needle = query.strip().casefold() if query and query.strip() else None
     for row in rows:
         if category and row.category != category:
             continue
         if not include_hidden and row.feedback == "not_interested":
             continue
-        if needle and needle not in f"{row.title} {row.summary or ''}".casefold():
+        if needle and needle not in _search_text(row, sources.get(row.source_id)):
             continue
-        score, matched = _score(db, row, interests)
+        score, matched = _score(db, row, interests, sources.get(row.source_id))
         reason = _reason(db, row, matched)
         published = as_utc(row.published_at) if row.published_at else None
-        ranked.append((score, published, row.title, row.id, row, reason))
+        ranked.append((score, published, row.title, row.id, row, reason, bool(matched)))
     ranked.sort(key=lambda item: (-item[0], item[1] is None, -(item[1].timestamp() if item[1] else 0), item[2], item[3]))
+    if interests and needle is None:
+        related = [item for item in ranked if item[6]]
+        if related:
+            ranked = related
     return [(item[4], item[0], item[5]) for item in ranked]
 
 
@@ -332,12 +437,30 @@ def _source(db: Session, source_id: str) -> InformationSource:
 
 
 def _request_url(source: InformationSource) -> str:
+    config = source.config if isinstance(source.config, dict) else {}
+    if _uses_internship_listing(config):
+        return internship_listing_url(str(config.get("major") or ""), str(config.get("role") or ""))
+    if str(config.get("web_query") or "").strip():
+        term = str(config.get("term") or "")
+        major = str(config.get("major") or "")
+        role = str(config.get("role") or "")
+        query = _job_query(term, major, role) if (term or major or role) else str(config.get("web_query") or "")
+        return web_search_url(query)
     if source.source_type == "arxiv":
-        return arxiv_query_url(source.endpoint, source.config if isinstance(source.config, dict) else {})
+        return arxiv_query_url(source.endpoint, config)
     return require_public_http(source.endpoint)
 
 
+def _uses_internship_listing(config: dict) -> bool:
+    if config.get("listing") == "shixiseng":
+        return True
+    return bool(str(config.get("web_query") or "").strip() and (config.get("major") or config.get("role")))
+
+
 def _parse(source: InformationSource, payload: str) -> list[RawItem]:
+    config = source.config if isinstance(source.config, dict) else {}
+    if _uses_internship_listing(config):
+        return parse_internship_listing(payload, source.endpoint or internship_listing_url(str(config.get("major") or ""), str(config.get("role") or "")))
     if source.source_type == "web":
         return parse_html_listing(payload, source.endpoint)
     try:
@@ -351,8 +474,11 @@ def _apply(db: Session, source: InformationSource, items: list[RawItem]) -> tupl
     updated = 0
     interests = _interests(db)
     now = utcnow()
+    excluded = _excluded_ids(source)
     for raw in items:
         if not raw.external_id or not raw.title:
+            continue
+        if raw.external_id[:300] in excluded:
             continue
         row = db.scalar(
             select(InformationItem).where(
@@ -387,14 +513,17 @@ def _apply(db: Session, source: InformationSource, items: list[RawItem]) -> tupl
             row.summary = raw.summary
             row.canonical_url = raw.canonical_url
             row.content_hash = _hash(raw.title)
-            row.published_at = raw.published_at
-            row.time_status = "confirmed" if raw.published_at else "unconfirmed"
+            if raw.published_at is not None:
+                row.published_at = raw.published_at
+                row.time_status = "confirmed"
+            elif row.published_at is None:
+                row.time_status = "unconfirmed"
             row.credibility = source.credibility
             row.category = source.category
             row.fetched_at = now
             row.updated_at = now
             updated += 1
-        _score_value, matched = _score(db, row, interests)
+        _score_value, matched = _score(db, row, interests, source)
         duplicate = _cross_source_duplicate(db, row)
         row.recommendation_reason = _reason_text(source.name, matched, duplicate)
         if source.category == "competition":
@@ -406,50 +535,122 @@ def _apply(db: Session, source: InformationSource, items: list[RawItem]) -> tupl
     return inserted, updated
 
 
+def _read_contest_pages(items: list[RawItem], fetch) -> list[RawItem]:
+    updated: list[RawItem] = []
+    for index, item in enumerate(items):
+        if index >= 12 or not item.canonical_url:
+            updated.append(item)
+            continue
+        try:
+            payload = fetch(item.canonical_url)
+        except FetchError:
+            updated.append(item)
+            continue
+        details = contest_details(article_body(payload, item.title))
+        item.detail_read = True
+        item.organizer = _text_detail(details.get("organizer"))
+        item.location = _text_detail(details.get("location"))
+        item.event_end = _time_detail(details.get("event_end"))
+        event_start = _time_detail(details.get("event_start"))
+        deadline = _time_detail(details.get("registration_deadline"))
+        if event_start is not None:
+            item.event_start = event_start
+        if deadline is not None:
+            item.registration_deadline = deadline
+        summary = _text_detail(details.get("summary"))
+        if summary:
+            item.summary = summary
+        published = _time_detail(details.get("published_at"))
+        if published is not None and item.published_at is None:
+            item.published_at = published
+        updated.append(item)
+    return updated
+
+
+def _text_detail(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _time_detail(value: object) -> datetime | None:
+    return value if isinstance(value, datetime) else None
+
+
+def _contest_facts(raw: RawItem) -> dict[str, object]:
+    deadline, start = explicit_dates(f"{raw.title} {raw.summary or ''}")
+    return {
+        "organizer": raw.organizer,
+        "location": raw.location,
+        "registration_deadline": raw.registration_deadline or deadline,
+        "event_start": raw.event_start or start,
+        "event_end": raw.event_end,
+        "summary": raw.summary,
+    }
+
+
+def _field_status(values: dict[str, object]) -> list[str]:
+    return sorted(name for name in UNCONFIRMED_FIELDS if not values.get(name))
+
+
 def _upsert_competition(db: Session, source: InformationSource, item: InformationItem, raw: RawItem) -> None:
-    text = f"{raw.title} {raw.summary or ''}"
-    deadline, start = explicit_dates(text)
-    deadline = raw.registration_deadline or deadline
-    start = raw.event_start or start
-    missing = [name for name in UNCONFIRMED_FIELDS if name not in {"registration_deadline", "event_start"}]
-    if deadline is None:
-        missing.append("registration_deadline")
-    if start is None:
-        missing.append("event_start")
+    facts = _contest_facts(raw)
     row = db.scalar(select(Competition).where(Competition.information_item_id == item.id))
     if row is None:
         row = Competition(
             id=str(uuid4()),
             information_item_id=item.id,
             name=item.title,
-            organizer=None,
+            organizer=_text_detail(facts["organizer"]),
             contest_category=None,
             level=None,
             majors=None,
             eligibility=None,
             registration_start=None,
-            registration_deadline=deadline,
-            event_start=start,
-            event_end=None,
-            location=None,
+            registration_deadline=_time_detail(facts["registration_deadline"]),
+            event_start=_time_detail(facts["event_start"]),
+            event_end=_time_detail(facts["event_end"]),
+            location=_text_detail(facts["location"]),
             participation_mode=None,
             official_url=item.canonical_url,
             source_name=source.name,
             source_url=source.endpoint,
             summary=item.summary,
-            field_status=sorted(missing),
+            field_status=_field_status(facts),
             updated_at=utcnow(),
         )
         db.add(row)
         return
+    if raw.detail_read:
+        row.organizer = _text_detail(facts["organizer"])
+        row.location = _text_detail(facts["location"])
+        row.registration_deadline = _time_detail(facts["registration_deadline"])
+        row.event_start = _time_detail(facts["event_start"])
+        row.event_end = _time_detail(facts["event_end"])
+        row.summary = item.summary
+    else:
+        if row.registration_deadline is None:
+            row.registration_deadline = _time_detail(facts["registration_deadline"])
+        if row.event_start is None:
+            row.event_start = _time_detail(facts["event_start"])
+        if item.summary and not row.summary:
+            row.summary = item.summary
     row.name = item.title
-    row.registration_deadline = deadline
-    row.event_start = start
     row.official_url = item.canonical_url
     row.source_name = source.name
     row.source_url = source.endpoint
-    row.summary = item.summary
-    row.field_status = sorted(missing)
+    current = {
+        "organizer": row.organizer,
+        "contest_category": row.contest_category,
+        "level": row.level,
+        "majors": row.majors,
+        "eligibility": row.eligibility,
+        "registration_start": row.registration_start,
+        "registration_deadline": row.registration_deadline,
+        "event_start": row.event_start,
+        "event_end": row.event_end,
+        "location": row.location,
+        "participation_mode": row.participation_mode,
+    }
+    row.field_status = _field_status(current)
     row.updated_at = utcnow()
 
 
@@ -501,9 +702,240 @@ def _interests(db: Session) -> list[str]:
     return [row.value.strip() for row in rows if row.value.strip()]
 
 
-def _score(db: Session, row: InformationItem, interests: list[str]) -> tuple[int, list[str]]:
-    text = f"{row.title} {row.summary or ''}".casefold()
-    matched = [word for word in interests if word.casefold() in text]
+JOB_WORDS = ("实习", "招聘", "校招", "春招", "秋招", "内推")
+JOB_SOURCE_NAME = "搜索：实习招聘"
+WEB_SEARCH_ENDPOINT = "https://cn.bing.com/search"
+
+
+def search_information(
+    db: Session,
+    query: str,
+    *,
+    major: str = "",
+    role: str = "",
+) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
+    term = " ".join(query.split())
+    major = " ".join(major.split())
+    role = " ".join(role.split())
+    if not term and not major and not role:
+        raise ApiError(422, "validation_error", "请填写要搜索的词")
+    if len(term) > 80 or len(major) > 80 or len(role) > 80:
+        raise ApiError(422, "validation_error", "搜索词过长")
+    if _is_internship_search(term, major, role):
+        return _search_jobs(db, term, major, role)
+    if not term:
+        raise ApiError(422, "validation_error", "请填写要搜索的词")
+    arxiv_query, category = _search_target(term)
+    name = f"搜索：{term}"[:120]
+    source = db.scalar(select(InformationSource).where(InformationSource.name == name))
+    config = _keep_exclusions(source, {"search_query": arxiv_query, "max_results": 10, "term": term})
+    if source is None:
+        source = create_source(
+            db,
+            SourceIn(
+                name=name,
+                source_type="arxiv",
+                endpoint="https://export.arxiv.org/api/query",
+                config=config,
+                credibility="high",
+                enabled=True,
+                fetch_interval_minutes=360,
+                category=category,  # type: ignore[arg-type]
+            ),
+        )
+    else:
+        source.config = config
+        source.category = category
+        source.enabled = True
+        db.commit()
+    refreshed, inserted, _updated = refresh_source(db, source.id)
+    rows = list_information(db, category=None, query=term, include_hidden=False)
+    return category, refreshed.last_error, None, inserted, rows
+
+
+def _is_internship_search(term: str, major: str, role: str) -> bool:
+    if "实习" in term:
+        return True
+    return not term and bool(major or role)
+
+
+def _job_query(term: str, major: str, role: str) -> str:
+    parts = ["实习招聘"]
+    if role:
+        parts.append(role)
+    if major:
+        parts.append(major)
+    if term and term not in {"实习", "实习招聘", "实习生"}:
+        parts.append(term)
+    return " ".join(parts)
+
+
+def _search_jobs(
+    db: Session,
+    term: str,
+    major: str,
+    role: str,
+) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
+    source = db.scalar(select(InformationSource).where(InformationSource.name == JOB_SOURCE_NAME))
+    if major or role:
+        endpoint = internship_listing_url(major, role)
+        source_type = "web"
+        config = _keep_exclusions(
+            source,
+            {
+                "listing": "shixiseng",
+                "web_query": " ".join(part for part in (role, major) if part),
+                "major": major,
+                "role": role,
+                "term": term or "实习招聘",
+            },
+        )
+    else:
+        endpoint = WEB_SEARCH_ENDPOINT
+        source_type = "rss"
+        config = _keep_exclusions(
+            source,
+            {"web_query": _job_query(term, major, role), "major": major, "role": role, "term": term or "实习招聘"},
+        )
+    if source is None:
+        source = create_source(
+            db,
+            SourceIn(
+                name=JOB_SOURCE_NAME,
+                source_type=source_type,  # type: ignore[arg-type]
+                endpoint=endpoint,
+                config=config,
+                credibility="unknown",
+                enabled=True,
+                fetch_interval_minutes=360,
+                category="internship",
+            ),
+        )
+    else:
+        source.source_type = source_type
+        source.endpoint = endpoint
+        source.config = config
+        source.category = "internship"
+        source.enabled = True
+        db.commit()
+    refreshed, inserted, _updated = refresh_source(db, source.id)
+    current = db.get(InformationSource, source.id)
+    note = None
+    if current is not None and isinstance(current.config, dict):
+        saved = current.config.get("filter_note")
+        note = str(saved) if saved else None
+    rows = list_information(db, category="internship", query="实习", include_hidden=False)
+    return "internship", refreshed.last_error, note, inserted, rows
+
+
+def _excluded_ids(source: InformationSource) -> set[str]:
+    config = source.config if isinstance(source.config, dict) else {}
+    raw = config.get("excluded_external_ids")
+    if not isinstance(raw, list):
+        return set()
+    return {item[:300] for item in raw if isinstance(item, str) and item}
+
+
+def _keep_exclusions(source: InformationSource | None, config: dict) -> dict:
+    if source is None:
+        return config
+    excluded = _excluded_ids(source)
+    if not excluded:
+        return config
+    return {**config, "excluded_external_ids": list(excluded)}
+
+
+def _web_query(source: InformationSource) -> str:
+    config = source.config if isinstance(source.config, dict) else {}
+    return str(config.get("web_query") or "").strip()
+
+
+def _page_text(item: RawItem) -> str:
+    return f"{item.title} {item.summary or ''}".casefold()
+
+
+def _is_job_page(item: RawItem) -> bool:
+    text = _page_text(item)
+    return any(word.casefold() in text for word in JOB_WORDS)
+
+
+def _select_web_items(source: InformationSource, items: list[RawItem]) -> tuple[list[RawItem], str | None]:
+    config = source.config if isinstance(source.config, dict) else {}
+    if _uses_internship_listing(config):
+        if items:
+            return items, None
+        return [], "这个专业和岗位暂时没有公开的实习岗位。"
+    if not _web_query(source):
+        return items, None
+    jobs = [item for item in items if _is_job_page(item)]
+    if not jobs:
+        if items:
+            return [], "这次的公开页面里没有实习或招聘信息。"
+        return [], None
+    config = source.config if isinstance(source.config, dict) else {}
+    words = [str(config.get("major") or "").strip(), str(config.get("role") or "").strip()]
+    words = [word for word in words if word]
+    if not words:
+        return jobs, None
+    strict = [item for item in jobs if all(word.casefold() in _page_text(item) for word in words)]
+    if strict:
+        return strict, None
+    loose = [item for item in jobs if any(word.casefold() in _page_text(item) for word in words)]
+    if loose:
+        return loose, "没有同时写着这个专业和岗位的页面，先显示写了其中一项的实习或招聘信息。"
+    return jobs, "这些页面没有写上这个专业或岗位，只留下了实习或招聘信息。"
+
+
+def _drop_replaced_results(db: Session, source: InformationSource, items: list[RawItem]) -> None:
+    if not _web_query(source):
+        return
+    keep = {item.external_id[:300] for item in items if item.external_id and item.title}
+    rows = db.scalars(select(InformationItem).where(InformationItem.source_id == source.id)).all()
+    for row in rows:
+        if row.external_id not in keep:
+            db.delete(row)
+
+
+def _remember_filter_note(source: InformationSource, note: str | None) -> None:
+    if not _web_query(source) or not isinstance(source.config, dict):
+        return
+    config = dict(source.config)
+    if note:
+        config["filter_note"] = note
+    else:
+        config.pop("filter_note", None)
+    source.config = config
+
+
+def _search_target(term: str) -> tuple[str, str]:
+    known = SEARCH_QUERIES.get(term)
+    if known is not None:
+        return known
+    for key, label in CATEGORY_LABELS.items():
+        if term == label and key != "custom":
+            return (f"all:{term}", key)
+    return (f"all:{term}", "research" if term.isascii() else "custom")
+
+
+def _search_text(row: InformationItem, source: InformationSource | None) -> str:
+    label = CATEGORY_LABELS.get(row.category, "")
+    name = source.name if source else ""
+    return f"{row.title} {row.summary or ''} {label} {name}".casefold()
+
+
+def _score(
+    db: Session,
+    row: InformationItem,
+    interests: list[str],
+    source: InformationSource | None = None,
+) -> tuple[int, list[str]]:
+    del source
+    body = f"{row.title} {row.summary or ''}".casefold()
+    label = CATEGORY_LABELS.get(row.category, "")
+    matched = [word for word in interests if word.casefold() in body]
+    for word in interests:
+        if label and word.casefold() == label.casefold() and word not in matched:
+            matched.append(word)
     score = len(matched) * 3 + {"high": 2, "medium": 1}.get(row.credibility, 0)
     if row.feedback == "favorite":
         score += 5

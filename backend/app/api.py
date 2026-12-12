@@ -22,6 +22,7 @@ from app.ai.assistant import (
 from app.information import (
     add_calendar_candidate,
     create_source,
+    delete_information_item,
     delete_source,
     list_competitions,
     list_information,
@@ -29,6 +30,7 @@ from app.information import (
     list_sources,
     refresh_source,
     save_subscription,
+    search_information,
     set_feedback,
     to_source_out,
     update_source,
@@ -36,6 +38,7 @@ from app.information import (
 from app.models import InformationItem, InformationSource
 from app.files.service import (
     confirm_import,
+    delete_document,
     discard_import,
     get_document,
     list_documents,
@@ -59,6 +62,7 @@ from app.reminders import list_notifications, mark_notification_shown
 from app.scheduler import list_jobs, list_logs, run_job
 from app.schemas import (
     ActionOut,
+    InterestIn,
     AcademicSystemOut,
     AssistantReply,
     ConfirmationDecision,
@@ -79,6 +83,8 @@ from app.schemas import (
     FeedbackIn,
     InformationList,
     InformationOut,
+    SearchIn,
+    SearchOut,
     PaperList,
     PaperOut,
     RefreshOut,
@@ -103,6 +109,8 @@ from app.schemas import (
     NotificationList,
     NotificationOut,
     OccurrenceList,
+    InterestList,
+    InterestOut,
     ProfileOut,
     ProfileUpdate,
     SettingsOut,
@@ -112,8 +120,11 @@ from app.schemas import (
     TodoList,
 )
 from app.services import (
+    add_interest,
     dashboard_today,
+    delete_interest,
     get_profile,
+    list_interests,
     patch_settings,
     read_settings,
     set_identity,
@@ -146,6 +157,22 @@ def choose_identity(payload: IdentityIn, db: Session = Depends(get_db)) -> Profi
 @router.put("/profile", response_model=ProfileOut)
 def save_profile(payload: ProfileUpdate, db: Session = Depends(get_db)) -> ProfileOut:
     return update_profile(db, payload)
+
+
+@router.get("/interests", response_model=InterestList)
+def read_interests(db: Session = Depends(get_db)) -> InterestList:
+    return list_interests(db)
+
+
+@router.post("/interests", response_model=InterestOut)
+def create_interest(payload: InterestIn, db: Session = Depends(get_db)) -> InterestOut:
+    return add_interest(db, payload)
+
+
+@router.delete("/interests/{interest_id}", response_model=ActionOut)
+def remove_interest(interest_id: str, db: Session = Depends(get_db)) -> ActionOut:
+    delete_interest(db, interest_id)
+    return ActionOut(status="deleted")
 
 
 @router.get("/dashboard/today", response_model=DashboardToday)
@@ -287,6 +314,12 @@ async def add_document(
     return to_document_out(db, document)
 
 
+@router.delete("/documents/{document_id}", response_model=ActionOut)
+def remove_document(document_id: str, request: Request, db: Session = Depends(get_db)) -> ActionOut:
+    delete_document(db, request.app.state.settings, document_id)
+    return ActionOut(status="deleted")
+
+
 @router.get("/documents/{document_id}", response_model=DocumentOut)
 def read_one_document(document_id: str, db: Session = Depends(get_db)) -> DocumentOut:
     return to_document_out(db, get_document(db, document_id))
@@ -314,8 +347,8 @@ def edit_candidate(
 
 
 @router.post("/imports/{import_id}/confirm", response_model=ImportResult)
-def accept_import(import_id: str, db: Session = Depends(get_db)) -> ImportResult:
-    record = confirm_import(db, import_id)
+def accept_import(import_id: str, replace: bool = False, db: Session = Depends(get_db)) -> ImportResult:
+    record = confirm_import(db, import_id, replace=replace)
     return ImportResult(id=record.id, status=record.status, accepted_count=record.accepted_count)  # type: ignore[arg-type]
 
 
@@ -389,6 +422,18 @@ def fetch_one_source(source_id: str, db: Session = Depends(get_db)) -> RefreshOu
     )
 
 
+@router.post("/information/search", response_model=SearchOut)
+def search_public_information(payload: SearchIn, db: Session = Depends(get_db)) -> SearchOut:
+    category, error, note, inserted, rows = search_information(db, payload.q, major=payload.major, role=payload.role)
+    return SearchOut(
+        category=category,  # type: ignore[arg-type]
+        error=error,
+        note=note,
+        inserted=inserted,
+        items=[_information_out(db, row, score, reason) for row, score, reason in rows],
+    )
+
+
 @router.get("/information", response_model=InformationList)
 def read_information(
     category: str | None = None,
@@ -398,6 +443,12 @@ def read_information(
 ) -> InformationList:
     rows = list_information(db, category=category, query=q, include_hidden=include_hidden)
     return InformationList(items=[_information_out(db, row, score, reason) for row, score, reason in rows])
+
+
+@router.delete("/information/{item_id}", response_model=ActionOut)
+def remove_information(item_id: str, db: Session = Depends(get_db)) -> ActionOut:
+    delete_information_item(db, item_id)
+    return ActionOut(status="deleted")
 
 
 @router.post("/information/{item_id}/feedback", response_model=InformationOut)

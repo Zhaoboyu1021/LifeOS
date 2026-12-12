@@ -151,12 +151,10 @@ def test_confirming_a_pending_event_puts_it_on_the_calendar(client: TestClient) 
     assert [item["title"] for item in visible.json()["items"]] == ["候选讲座"]
 
 
-def test_cross_day_exam_is_included_on_the_local_day_it_overlaps(client: TestClient) -> None:
+def test_finished_overnight_exam_is_not_listed_as_a_nearest_course(client: TestClient) -> None:
     local_now = datetime.now().astimezone()
-    start = (local_now - timedelta(days=1)).replace(hour=23, minute=0, second=0, microsecond=0)
-    end = local_now.replace(hour=1, minute=0, second=0, microsecond=0)
-    if end <= start:
-        end = start + timedelta(hours=2)
+    end = local_now - timedelta(hours=1)
+    start = end - timedelta(hours=2)
     response = client.post(
         "/api/v1/events",
         headers=auth_headers(),
@@ -170,4 +168,4 @@ def test_cross_day_exam_is_included_on_the_local_day_it_overlaps(client: TestCli
     assert response.status_code == 200, response.text
     today = client.get("/api/v1/dashboard/today", headers=auth_headers())
     titles = [item["title"] for item in today.json()["courses_and_exams"]]
-    assert "夜里的考试" in titles
+    assert "夜里的考试" not in titles

@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi.testclient import TestClient
 
@@ -72,6 +73,61 @@ def test_rss_fixture_keeps_the_real_title(client: TestClient, monkeypatch) -> No
     assert fetched.json()["items"][0]["time_status"] == "confirmed"
 
 
+def test_contest_notice_fills_only_stated_fields(client: TestClient, monkeypatch) -> None:
+    pages = {
+        "notice.html": _fixture("contest-notice.html"),
+        "problems.html": _fixture("contest-problems.html"),
+    }
+
+    def getter(url: str) -> str:
+        for name, body in pages.items():
+            if url.endswith(name):
+                return body
+        return _fixture("contest-index.html")
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    source = _source(
+        client,
+        name="示例竞赛",
+        source_type="web",
+        endpoint="https://contest.example.edu/",
+        credibility="high",
+        category="competition",
+    )
+    fetched = client.post(f"/api/v1/sources/{source['id']}/fetch", headers=auth_headers())
+    assert fetched.status_code == 200, fetched.text
+    contests = client.get("/api/v1/competitions", headers=auth_headers()).json()["items"]
+    meeting = next(item for item in contests if item["name"] == "2026年赛题讲评与经验交流会通知")
+    assert meeting["organizer"] == "中国工业与应用数学学会"
+    assert meeting["location"] == "青岛香格里拉大酒店一楼大堂"
+    assert meeting["registration_deadline"] is None
+    assert "registration_deadline" in meeting["field_status"]
+    assert "organizer" not in meeting["field_status"]
+    assert "location" not in meeting["field_status"]
+    assert meeting["event_start"][:10] == "2026-11-20"
+    assert meeting["event_end"][:10] == "2026-11-22"
+    assert "青岛市" in meeting["summary"]
+    assert "页脚单位" not in (meeting["summary"] or "")
+    problems = next(item for item in contests if item["name"] == "2026年竞赛赛题发布")
+    assert problems["organizer"] is None
+    assert problems["event_start"] is None
+    assert problems["registration_deadline"] is None
+    assert "赛题" in problems["summary"]
+    assert "页脚单位" not in problems["summary"]
+    blocked = client.post(
+        f"/api/v1/competitions/{meeting['id']}/calendar-candidate",
+        headers=auth_headers(),
+        json={"field": "registration_deadline"},
+    )
+    assert blocked.status_code == 422
+    added = client.post(
+        f"/api/v1/competitions/{meeting['id']}/calendar-candidate",
+        headers=auth_headers(),
+        json={"field": "event_start"},
+    )
+    assert added.status_code == 200, added.text
+
+
 def test_contest_homepage_does_not_invent_a_deadline(client: TestClient, monkeypatch) -> None:
     monkeypatch.setattr("app.information.http_get", lambda url: _fixture("mcm-home.html"))
     source = _source(
@@ -129,6 +185,38 @@ def test_failed_refresh_keeps_existing_items(client: TestClient, monkeypatch) ->
     assert sources[0]["last_error"]
 
 
+def test_profile_tag_keeps_related_items_and_search_still_finds_others(client: TestClient, monkeypatch) -> None:
+    def getter(url: str) -> str:
+        if "mcm" in url:
+            return _fixture("mcm-home.html")
+        return _fixture("arxiv-api.xml")
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    papers = _source(client, name="arXiv")
+    contests = _source(
+        client,
+        name="全国大学生数学建模竞赛",
+        source_type="web",
+        endpoint="https://www.mcm.edu.cn/",
+        category="competition",
+    )
+    client.post(f"/api/v1/sources/{papers['id']}/fetch", headers=auth_headers())
+    client.post(f"/api/v1/sources/{contests['id']}/fetch", headers=auth_headers())
+    client.post("/api/v1/profile/identity", headers=auth_headers(), json={"identity_type": "student"})
+    saved = client.post(
+        "/api/v1/interests",
+        headers=auth_headers(),
+        json={"kind": "custom", "value": "科研前沿", "origin": "explicit"},
+    )
+    assert saved.status_code == 200, saved.text
+    titles = [item["title"] for item in client.get("/api/v1/information", headers=auth_headers()).json()["items"]]
+    assert titles
+    assert all("数学建模" not in title for title in titles)
+    searched = client.get("/api/v1/information", headers=auth_headers(), params={"q": "数学建模"}).json()["items"]
+    assert searched
+    assert all("数学建模" in item["title"] for item in searched)
+
+
 def test_interest_changes_rank_without_changing_the_records(client: TestClient, monkeypatch) -> None:
     def getter(url: str) -> str:
         if "mcm" in url:
@@ -166,6 +254,106 @@ def test_interest_changes_rank_without_changing_the_records(client: TestClient, 
     assert hidden.status_code == 200
     remaining = client.get("/api/v1/information", headers=auth_headers()).json()["items"]
     assert first[0]["id"] not in {item["id"] for item in remaining}
+
+
+def test_searching_internship_uses_the_web_and_filters_major_and_role(client: TestClient, monkeypatch) -> None:
+    original = _source(client)
+    seen: list[str] = []
+
+    def getter(url: str) -> str:
+        seen.append(url)
+        plain = unquote(url)
+        if "量子" in plain:
+            return _fixture("intern-empty.html")
+        if "产品" in plain:
+            return _fixture("intern-product.html")
+        return _fixture("intern-algorithm.html")
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    response = client.post(
+        "/api/v1/information/search",
+        headers=auth_headers(),
+        json={"q": "实习", "major": "计算机", "role": "算法"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["category"] == "internship"
+    assert body["note"] is None
+    assert body["inserted"] == 2
+    assert seen and seen[0].startswith("https://www.shixiseng.com/interns?")
+    plain = unquote(seen[0])
+    assert "计算机" in plain and "算法" in plain
+    listed = client.get(
+        "/api/v1/information",
+        headers=auth_headers(),
+        params={"q": "实习", "category": "internship"},
+    )
+    assert listed.status_code == 200, listed.text
+    assert {item["title"] for item in listed.json()["items"]} == {"算法实习", "数字媒体实习"}
+    narrowed = client.post(
+        "/api/v1/information/search",
+        headers=auth_headers(),
+        json={"q": "实习", "major": "", "role": "产品"},
+    )
+    assert narrowed.status_code == 200, narrowed.text
+    titles = [
+        item["title"]
+        for item in client.get(
+            "/api/v1/information",
+            headers=auth_headers(),
+            params={"category": "internship"},
+        ).json()["items"]
+    ]
+    assert titles == ["产品实习"]
+    missed = client.post(
+        "/api/v1/information/search",
+        headers=auth_headers(),
+        json={"q": "实习", "major": "量子", "role": "计算物理"},
+    )
+    assert missed.status_code == 200, missed.text
+    assert missed.json()["note"] == "这个专业和岗位暂时没有公开的实习岗位。"
+    assert missed.json()["items"] == []
+    sources = client.get("/api/v1/sources", headers=auth_headers()).json()["items"]
+    kept = next(item for item in sources if item["id"] == original["id"])
+    assert kept["config"]["search_query"] == "cat:cs.AI"
+    assert kept["source_type"] == "arxiv"
+    job = next(item for item in sources if item["name"] == "搜索：实习招聘")
+    assert job["source_type"] == "web"
+    assert job["endpoint"].startswith("https://www.shixiseng.com/interns?")
+    assert job["category"] == "internship"
+
+
+def test_internship_search_drops_pages_that_are_not_jobs(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr("app.information.http_get", lambda url: _fixture("web-jobs.xml"))
+    first = client.post("/api/v1/information/search", headers=auth_headers(), json={"q": "实习"})
+    assert first.status_code == 200, first.text
+    assert {item["title"] for item in first.json()["items"]} == {"计算机专业算法实习招聘", "产品实习招聘"}
+    monkeypatch.setattr("app.information.http_get", lambda url: _fixture("web-not-jobs.xml"))
+    second = client.post("/api/v1/information/search", headers=auth_headers(), json={"q": "实习", "major": "计算机"})
+    assert second.status_code == 200, second.text
+    assert second.json()["note"] == "这个专业和岗位暂时没有公开的实习岗位。"
+    assert second.json()["items"] == []
+    listed = client.get("/api/v1/information", headers=auth_headers(), params={"category": "internship"})
+    assert listed.json()["items"] == []
+
+
+def test_deleted_item_is_not_collected_again(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr("app.information.http_get", lambda url: _fixture("arxiv-api.xml"))
+    source = _source(client)
+    fetched = client.post(f"/api/v1/sources/{source['id']}/fetch", headers=auth_headers())
+    assert fetched.status_code == 200, fetched.text
+    papers = client.get("/api/v1/papers", headers=auth_headers()).json()["items"]
+    target = next(item for item in papers if item["arxiv_id"] == "2612.11716")
+    removed = client.delete(f"/api/v1/information/{target['information_item_id']}", headers=auth_headers())
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["status"] == "deleted"
+    again = client.post(f"/api/v1/sources/{source['id']}/fetch", headers=auth_headers())
+    assert again.status_code == 200, again.text
+    assert again.json()["inserted"] == 0
+    remaining = client.get("/api/v1/papers", headers=auth_headers()).json()["items"]
+    assert {item["arxiv_id"] for item in remaining} == {"2612.11717"}
+    listed = client.get("/api/v1/information", headers=auth_headers()).json()["items"]
+    assert target["information_item_id"] not in {item["id"] for item in listed}
 
 
 def test_private_source_address_is_rejected(client: TestClient) -> None:

@@ -126,6 +126,11 @@ h1 {
   border-radius: 10px;
 }
 
+.lifeos-calendar .fc-daygrid-event {
+  margin-top: 2px;
+  padding: 0 2px;
+}
+
 input:not([type='checkbox']):not([type='radio']):not([type='file']),
 select,
 textarea {

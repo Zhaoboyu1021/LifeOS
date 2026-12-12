@@ -6,6 +6,34 @@ from app.main import create_app
 from tests.conftest import auth_headers
 
 
+def test_interest_tag_can_be_added_and_removed(client) -> None:
+    created = client.post(
+        "/api/v1/interests",
+        headers=auth_headers(),
+        json={"kind": "custom", "value": "机器学习", "origin": "explicit"},
+    )
+    assert created.status_code == 409
+
+    client.post("/api/v1/profile/identity", headers=auth_headers(), json={"identity_type": "student"})
+    created = client.post(
+        "/api/v1/interests",
+        headers=auth_headers(),
+        json={"kind": "custom", "value": "机器学习", "origin": "explicit"},
+    )
+    assert created.status_code == 200, created.text
+    again = client.post(
+        "/api/v1/interests",
+        headers=auth_headers(),
+        json={"kind": "custom", "value": "机器学习", "origin": "explicit"},
+    )
+    assert again.json()["id"] == created.json()["id"]
+    listed = client.get("/api/v1/interests", headers=auth_headers())
+    assert [item["value"] for item in listed.json()["items"]] == ["机器学习"]
+    removed = client.delete(f"/api/v1/interests/{created.json()['id']}", headers=auth_headers())
+    assert removed.status_code == 200
+    assert client.get("/api/v1/interests", headers=auth_headers()).json()["items"] == []
+
+
 def test_empty_database_returns_an_incomplete_profile(client) -> None:
     response = client.get("/api/v1/profile", headers=auth_headers())
     assert response.status_code == 200

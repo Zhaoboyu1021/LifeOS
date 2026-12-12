@@ -32,7 +32,7 @@
 | GET | /api/v1/profile | 没有完成引导时返回空画像 |
 | PUT | /api/v1/profile | 保存学生画像。社会人士不能借此进入完整工作台 |
 | POST | /api/v1/profile/identity | 记录身份选择 |
-| GET, PUT | /api/v1/interests | 读取和替换兴趣。body 标明 explicit 或 inferred |
+| GET, POST, DELETE | /api/v1/interests | 读取、添加和删除画像标签。添加时 body 标明 kind 与 explicit 或 inferred。同一个词不会重复添加 |
 | GET, PATCH | /api/v1/settings | 主题、关闭窗口、开机启动和识别设置。不接收密钥 |
 | PUT, DELETE | /api/v1/model-key | 主进程把解密后的密钥放进进程内存，或清除它 |
 | GET | /api/v1/model/status | 是否已配置地址、模型名和密钥。不返回密钥 |
@@ -44,12 +44,12 @@
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| GET | /api/v1/dashboard/today | 查询今日课程考试、待办、临近截止、新资讯、简报和近期日程 |
+| GET | /api/v1/dashboard/today | 最近的课程与考试是接下来最多 3 次已确认的课程或考试，包含每周重复，并带开始时间。同时返回待办、临近截止、新资讯、简报和近期日程 |
 | GET, POST | /api/v1/events | 按范围查询、创建 |
 | GET, PATCH, DELETE | /api/v1/events/{id} | 读取、修改、删除 |
 | GET | /api/v1/events/conflicts | 查询重叠的已确认事件 |
 | POST | /api/v1/events/{id}/confirm | 把 pending 事件确认为正式日程 |
-| GET, POST | /api/v1/todos | 查询和创建，支持 parent_id |
+| GET, POST | /api/v1/todos | 查询和创建，支持 parent_id。`recurrence_rule` 可为每天、每周或每月；有截止时间时，完成一次会把截止顺延并保持未完成 |
 | GET, PATCH, DELETE | /api/v1/todos/{id} | 读取、修改、删除 |
 | POST | /api/v1/todos/{id}/complete | 标记完成 |
 
@@ -58,9 +58,10 @@
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | POST | /api/v1/documents | multipart 上传。拒绝不支持的类型和超限文件 |
+| DELETE | /api/v1/documents/{id} | 删除上传的文件。已经写入的日历和待办保留 |
 | GET | /api/v1/documents/{id} | 文档状态和提取出的候选 |
-| PATCH | /api/v1/extracted-events/{id} | 用户改正候选字段 |
-| POST | /api/v1/imports/{id}/confirm | 按勾选结果写入日历或待办 |
+| PATCH | /api/v1/extracted-events/{id} | 用户改正候选字段。确认之后仍可修改 |
+| POST | /api/v1/imports/{id}/confirm | 按勾选写入日历、待办或两者。`replace=true` 时替换已导入的内容。同一天已有相同科目时，写回那条日程并保留它的标题和颜色；来自文件的重复条目会被去掉。新考试使用调色板里的固定颜色 |
 
 上传限制在 Phase 3 定为单文件 20 MB。这个数值是规划值，实现时写在配置里。
 
@@ -70,7 +71,9 @@
 | --- | --- | --- |
 | GET, POST, PATCH, DELETE | /api/v1/sources | 管理信息源 |
 | POST | /api/v1/sources/{id}/fetch | 手动刷新一个源 |
-| GET | /api/v1/information | 搜索、分类、排序 |
+| GET | /api/v1/information | 搜索、分类、排序。画像里有标签时，默认只返回标题、摘要或类别对得上的条目；用 q 搜索时仍按关键词查找 |
+| POST | /api/v1/information/search | 按关键词采集公开条目。实习招聘走公开网页搜索，并可带 `major`、`role` 筛选专业和岗位；其他词仍向 arXiv 采集。已有来源的检索条件不变 |
+| DELETE | /api/v1/information/{id} | 删除这一条。已写入日历或待办的内容保留。同一来源再次刷新时不会把这条重新采集回来 |
 | POST | /api/v1/information/{id}/feedback | 已读、收藏、不感兴趣 |
 | GET | /api/v1/competitions | 竞赛列表和详情字段 |
 | POST | /api/v1/competitions/{id}/calendar-candidate | 从报名截止或比赛时间生成 pending 事件 |

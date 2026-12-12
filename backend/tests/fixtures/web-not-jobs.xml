@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>无关页面</title>
+    <item>
+      <title>中国教育考试网</title>
+      <link>https://example.com/ncre</link>
+      <description>全国计算机等级考试报名工作启动。</description>
+    </item>
+    <item>
+      <title>《计算机应用》唯一官方网站</title>
+      <link>https://example.com/journal</link>
+      <description>刊登学术会议通知。</description>
+    </item>
+  </channel>
+</rss>

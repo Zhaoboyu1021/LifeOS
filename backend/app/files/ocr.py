@@ -15,6 +15,11 @@ class OcrError(RuntimeError):
 
 
 def recognize_image(image_path: Path, cache_dir: Path) -> str:
+    cells = recognize_cells(image_path, cache_dir)
+    return "\n".join(cell[0] for cell in cells)
+
+
+def recognize_cells(image_path: Path, cache_dir: Path) -> list[tuple[str, float, float, float, float]]:
     binary = _binary(cache_dir)
     completed = subprocess.run(
         [str(binary), str(image_path)],
@@ -26,10 +31,30 @@ def recognize_image(image_path: Path, cache_dir: Path) -> str:
     if completed.returncode != 0:
         message = completed.stderr.strip() or "没有识别出文字"
         raise OcrError(message)
-    text = completed.stdout.strip()
-    if not text:
+    cells = _cells(completed.stdout)
+    if not cells:
         raise OcrError("没有识别出文字")
-    return text
+    return cells
+
+
+def _cells(stdout: str) -> list[tuple[str, float, float, float, float]]:
+    cells: list[tuple[str, float, float, float, float]] = []
+    for index, line in enumerate(stdout.splitlines()):
+        if not line.strip():
+            continue
+        parts = line.split("\t", 4)
+        if len(parts) == 5:
+            try:
+                x, y, width, height = (float(part) for part in parts[:4])
+            except ValueError:
+                cells.append((line.strip(), 0.0, float(1000 - index), 1.0, 1.0))
+                continue
+            text = parts[4].strip()
+            if text:
+                cells.append((text, x, y, width, height))
+            continue
+        cells.append((line.strip(), 0.0, float(1000 - index), 1.0, 1.0))
+    return cells
 
 
 def _binary(cache_dir: Path) -> Path:
@@ -44,7 +69,7 @@ def _binary(cache_dir: Path) -> Path:
             target.chmod(0o755)
         return target
     target = cache_dir / "lifeos-vision-ocr"
-    if target.exists():
+    if target.exists() and target.stat().st_mtime >= SOURCE.stat().st_mtime:
         return target
     completed = subprocess.run(
         ["swiftc", str(SOURCE), "-o", str(target)],

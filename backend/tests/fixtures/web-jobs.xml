@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>实习搜索</title>
+    <item>
+      <title>计算机专业算法实习招聘</title>
+      <link>https://example.com/jobs/algorithm-intern</link>
+      <description>面向计算机专业的算法实习岗位。</description>
+      <pubDate>Wed, 09 Dec 2026 00:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>产品实习招聘</title>
+      <link>https://example.com/jobs/product-intern</link>
+      <description>不限专业的产品实习。</description>
+      <pubDate>Tue, 08 Dec 2026 00:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>中国计算机学会</title>
+      <link>https://example.com/ccf</link>
+      <description>计算机学术团体，介绍会议和会员服务。</description>
+    </item>
+    <item>
+      <title>计算器</title>
+      <link>https://example.com/calculator</link>
+      <description>多功能科学计算机在线免费使用。</description>
+    </item>
+  </channel>
+</rss>

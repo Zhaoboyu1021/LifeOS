@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Search } from 'lucide-react'
 import { useState } from 'react'
 
-import { ApiError, fetchModelStatus, testModelConnection } from '@/lib/api'
+import { TagSuggestions } from '@/components/TagSuggestions'
+import { ApiError, addInterest, deleteInterest, fetchInterests, fetchModelStatus, testModelConnection } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import type { AppSettings, LifeOsSession, LoginItemState, RecognitionSettings } from '@/types'
 
@@ -47,6 +49,7 @@ export function SettingsPage({
   return (
     <div className="h-full overflow-auto px-6 py-6">
       <h1 className="text-[28px] leading-9 font-semibold">设置</h1>
+      <ProfileTags session={session} />
       <section className="mt-6 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">外观</h2>
         <div className="mt-3 inline-flex rounded-full bg-muted p-0.5" role="radiogroup" aria-label="主题">
@@ -164,11 +167,106 @@ export function SettingsPage({
       <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">关于</h2>
         <p className="mt-2 text-[13px] leading-6 text-muted-foreground">
-          LifeOS 1.0.0。本地优先的学生个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。导出和清除历史还没有做。
+          LifeOS 1.1.0。本地优先的学生个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。导出和清除历史还没有做。
         </p>
         <DataDirectory />
       </section>
     </div>
+  )
+}
+
+function ProfileTags({ session }: { session: LifeOsSession }) {
+  const queryClient = useQueryClient()
+  const interests = useQuery({ queryKey: ['interests'], queryFn: () => fetchInterests(session) })
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [message, setMessage] = useState<string | null>(null)
+  const tags = interests.data?.items ?? []
+  const add = useMutation({
+    mutationFn: (value: string) => addInterest(session, value),
+    onSuccess: (interest) => {
+      setDraft('')
+      setMessage(`已加入「${interest.value}」`)
+      void queryClient.invalidateQueries({ queryKey: ['interests'] })
+      void queryClient.invalidateQueries({ queryKey: ['information'] })
+      void queryClient.invalidateQueries({ queryKey: ['today'] })
+    },
+    onError: (reason: unknown) => setMessage(reason instanceof ApiError ? reason.message : '标签没有加入'),
+  })
+  const remove = useMutation({
+    mutationFn: (interestId: string) => deleteInterest(session, interestId),
+    onSuccess: () => {
+      setMessage(null)
+      void queryClient.invalidateQueries({ queryKey: ['interests'] })
+      void queryClient.invalidateQueries({ queryKey: ['information'] })
+      void queryClient.invalidateQueries({ queryKey: ['today'] })
+    },
+    onError: (reason: unknown) => setMessage(reason instanceof ApiError ? reason.message : '标签没有取消'),
+  })
+
+  function submit(value: string) {
+    const trimmed = value.trim()
+    if (!trimmed || add.isPending) return
+    add.mutate(trimmed)
+  }
+
+  return (
+    <section className="mt-6 max-w-xl rounded-2xl bg-card px-4 py-4">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-[13px] font-medium text-muted-foreground">用户画像</h2>
+        <button
+          type="button"
+          aria-label="添加标签"
+          onClick={() => setOpen((current) => !current)}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-muted"
+        >
+          <Search size={15} />
+        </button>
+      </div>
+      <p className="mt-2 text-[12px] leading-5 text-muted-foreground">这些标签来自你保存的兴趣和搜索。资讯会按它们优先显示相关内容。</p>
+      {interests.isLoading ? <p className="mt-3 text-[13px] text-muted-foreground">正在读取标签。</p> : null}
+      {interests.isError ? <p className="mt-3 text-[13px] text-destructive">标签读取失败。</p> : null}
+      {!interests.isLoading && tags.length === 0 ? <p className="mt-3 text-[13px] text-muted-foreground">还没有标签。</p> : null}
+      {tags.length > 0 ? (
+        <ul className="mt-4 flex flex-wrap gap-x-3 gap-y-4">
+          {tags.map((tag) => (
+            <li key={tag.id ?? tag.value} className="relative">
+              <span className="inline-flex h-8 items-center rounded-full bg-muted px-3 text-[13px]">{tag.value}</span>
+              {tag.id ? (
+                <button
+                  type="button"
+                  aria-label={`取消${tag.value}`}
+                  disabled={remove.isPending}
+                  onClick={() => remove.mutate(tag.id!)}
+                  className="absolute left-0 top-0 flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-[11px] leading-none"
+                >
+                  ×
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {open ? (
+        <form
+          className="mt-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit(draft)
+          }}
+        >
+          <input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            aria-label="搜索标签"
+            placeholder="搜索或输入标签"
+            className="h-8 w-full rounded-full bg-muted px-3 text-[13px]"
+          />
+          <TagSuggestions query={draft} onPick={submit} />
+        </form>
+      ) : null}
+      {message ? <p className="mt-3 text-[13px]">{message}</p> : null}
+    </section>
   )
 }
 

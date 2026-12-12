@@ -93,6 +93,14 @@ export type InfoCategory =
   | 'summer_school'
   | 'exchange'
   | 'campus'
+  | 'scholarship'
+  | 'postgraduate'
+  | 'conference'
+  | 'career'
+  | 'language'
+  | 'club'
+  | 'policy'
+  | 'opensource'
   | 'custom'
 
 export type SourceRecord = {
@@ -180,7 +188,8 @@ export type ExtractedCandidate = {
   confidence: number
   status: 'pending' | 'accepted' | 'rejected' | 'edited'
   selected: boolean
-  import_target: 'calendar' | 'todo'
+  import_target: 'calendar' | 'todo' | 'both'
+  recurrence_rule: 'FREQ=DAILY' | 'FREQ=WEEKLY' | 'FREQ=MONTHLY' | null
   excerpt: string | null
   duplicate_of: string | null
   calendar_event_id: string | null
@@ -257,6 +266,7 @@ export type TodoDetail = {
   parent_id: string | null
   completed_at: string | null
   calendar_event_id: string | null
+  recurrence_rule: 'FREQ=DAILY' | 'FREQ=WEEKLY' | 'FREQ=MONTHLY' | null
   created_at: string
   updated_at: string
 }

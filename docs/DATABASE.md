@@ -1,6 +1,6 @@
 # 数据库设计
 
-状态：迁移已经应用到 `0005_phase5`。表结构以 `backend/alembic/versions` 为准。
+状态：迁移已经应用到 `0006_repeat`。表结构以 `backend/alembic/versions` 为准。
 
 SQLite 文件放在 Electron `userData` 下的用户数据目录，使用 WAL。结构变更只通过 Alembic 迁移。重启应用后数据保留。Demo 使用另一个文件，见 ADR-009。
 
@@ -74,7 +74,7 @@ erDiagram
 | 字段 | 说明 |
 | --- | --- |
 | id, source_id | |
-| category | 八类资讯之一 |
+| category | 资讯类别。除原来的八类外，还有奖学金、升学考研、学术会议、职业发展、语言考试、校园活动、政策通知和开源项目 |
 | external_id, canonical_url, content_hash | 去重 |
 | title, summary, recommendation_reason | 摘要和理由可空 |
 | published_at, fetched_at, updated_at | 发布时间不确定则为空 |
@@ -109,7 +109,7 @@ erDiagram
 
 ### todo_items
 
-标题、说明、优先级、截止日期、分类、状态、完成时间、`parent_id`、`calendar_event_id`、`information_item_id`。索引：`(profile_id, status, due_at)`。删除父任务时需要决定子任务一并删除，Phase 2 实现时采用级联删除并在界面说明。
+标题、说明、优先级、截止日期、`recurrence_rule`（每天、每周、每月，可空）、分类、状态、完成时间、`parent_id`、`calendar_event_id`、`information_item_id`。索引：`(profile_id, status, due_at)`。删除父任务时需要决定子任务一并删除，Phase 2 实现时采用级联删除并在界面说明。有重复和截止时间时，完成一次会把截止顺延到下一周期。
 
 ### reminders
 
@@ -125,7 +125,7 @@ erDiagram
 
 ### extracted_events
 
-文档和导入记录外键。课程名、日期、开始时间、结束时间、地点、考试类型、事件类型、标题、需要人工确认的字段列表、置信度、状态（pending、accepted、rejected、edited）、接受后关联的日历或待办 id、短摘录。
+文档和导入记录外键。课程名、日期、开始时间、结束时间、地点、考试类型、事件类型、`recurrence_rule`、标题、需要人工确认的字段列表、置信度、状态（pending、accepted、rejected、edited）、接受后关联的日历或待办 id、短摘录。
 
 ### user_feedback
 

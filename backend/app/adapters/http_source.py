@@ -42,6 +42,20 @@ def require_public_http(url: str) -> str:
     return url.strip()
 
 
+def internship_listing_url(major: str, role: str) -> str:
+    keyword = " ".join(part for part in (role.strip(), major.strip()) if part)
+    if not keyword:
+        raise FetchError("请填写专业或岗位")
+    return "https://www.shixiseng.com/interns?" + urlencode({"keyword": keyword, "type": "intern"})
+
+
+def web_search_url(query: str) -> str:
+    text = " ".join(query.split())
+    if not text:
+        raise FetchError("请填写要搜索的词")
+    return "https://cn.bing.com/search?" + urlencode({"q": text, "format": "rss"})
+
+
 def arxiv_query_url(endpoint: str, config: dict) -> str:
     base = require_public_http(endpoint)
     query = str(config.get("search_query") or "").strip() or "cat:cs.AI"

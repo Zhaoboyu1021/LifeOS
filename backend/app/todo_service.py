@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.errors import ApiError
 from app.models import CalendarEvent, TodoItem, UserProfile, utcnow
-from app.recurrence import as_utc
+from app.recurrence import RULES, as_utc, next_occurrence
 from app.reminders import clear_pending_reminders, sync_todo_reminder
 from app.schemas import TodoDetail, TodoIn
 
@@ -31,6 +31,7 @@ def to_todo_detail(todo: TodoItem) -> TodoDetail:
         parent_id=todo.parent_id,
         completed_at=as_utc(todo.completed_at) if todo.completed_at else None,
         calendar_event_id=todo.calendar_event_id,
+        recurrence_rule=todo.recurrence_rule if todo.recurrence_rule in RULES else None,  # type: ignore[arg-type]
         created_at=as_utc(todo.created_at),
         updated_at=as_utc(todo.updated_at),
     )
@@ -69,6 +70,7 @@ def _apply(todo: TodoItem, payload: TodoIn, db: Session) -> None:
     todo.due_at = as_utc(payload.due_at) if payload.due_at else None
     todo.parent_id = payload.parent_id
     todo.calendar_event_id = payload.calendar_event_id
+    todo.recurrence_rule = payload.recurrence_rule if payload.recurrence_rule in RULES else None
     todo.status = payload.status
     if payload.status == "done":
         todo.completed_at = todo.completed_at or utcnow()
@@ -132,8 +134,13 @@ def delete_todo(db: Session, todo_id: str) -> None:
 
 def complete_todo(db: Session, todo_id: str, done: bool) -> TodoDetail:
     todo = _require(db, todo_id)
-    todo.status = "done" if done else "open"
-    todo.completed_at = utcnow() if done else None
+    if done and todo.recurrence_rule in RULES and todo.due_at is not None:
+        todo.due_at = next_occurrence(todo.due_at, todo.recurrence_rule)
+        todo.status = "open"
+        todo.completed_at = None
+    else:
+        todo.status = "done" if done else "open"
+        todo.completed_at = utcnow() if done else None
     todo.updated_at = utcnow()
     sync_todo_reminder(db, todo)
     db.commit()

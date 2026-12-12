@@ -96,6 +96,7 @@ class TodoItem(Base):
     priority: Mapped[str] = mapped_column(String(16), nullable=False, default="medium")
     category: Mapped[str | None] = mapped_column(String(40), nullable=True)
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recurrence_rule: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     calendar_event_id: Mapped[str | None] = mapped_column(
@@ -207,6 +208,7 @@ class ExtractedEvent(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     import_target: Mapped[str] = mapped_column(String(16), nullable=False)
+    recurrence_rule: Mapped[str | None] = mapped_column(String(64), nullable=True)
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
     duplicate_of: Mapped[str | None] = mapped_column(String(36), nullable=True)
     calendar_event_id: Mapped[str | None] = mapped_column(

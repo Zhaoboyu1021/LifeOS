@@ -2,18 +2,37 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
 import { Button } from '@/components/ui/button'
-import { addCompetitionCandidate, fetchCompetitions, fetchSources, sendFeedback } from '@/lib/api'
+import { addCompetitionCandidate, ApiError, fetchCompetitions, fetchSources, refreshSource, sendFeedback } from '@/lib/api'
 import type { CompetitionRecord, LifeOsSession } from '@/types'
 
+function dateText(value: string | null) {
+  if (!value) return null
+  const date = new Date(value)
+  const hasClock = date.getHours() !== 0 || date.getMinutes() !== 0
+  return new Intl.DateTimeFormat('zh-CN', hasClock ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' }).format(date)
+}
+
 function shown(value: string | null, field: string, pending: string[]) {
-  if (value) return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-  return pending.includes(field) ? '待确认' : '原文没有写明'
+  return dateText(value) ?? (pending.includes(field) ? '待确认' : '原文没有写明')
 }
 
 export function CompetitionsPage({ session }: { session: LifeOsSession }) {
   const queryClient = useQueryClient()
   const sourcesQuery = useQuery({ queryKey: ['sources'], queryFn: () => fetchSources(session) })
   const contestsQuery = useQuery({ queryKey: ['competitions'], queryFn: () => fetchCompetitions(session) })
+  const contestSources = (sourcesQuery.data?.items ?? []).filter((source) => source.category === 'competition')
+  const refreshMutation = useMutation({
+    mutationFn: async () => {
+      for (const source of contestSources) {
+        await refreshSource(session, source.id)
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['competitions'] })
+      void queryClient.invalidateQueries({ queryKey: ['sources'] })
+      void queryClient.invalidateQueries({ queryKey: ['information'] })
+    },
+  })
   const calendarMutation = useMutation({
     mutationFn: (input: { id: string; field: 'registration_deadline' | 'event_start' }) =>
       addCompetitionCandidate(session, input.id, input.field),
@@ -31,7 +50,19 @@ export function CompetitionsPage({ session }: { session: LifeOsSession }) {
   return (
     <div className="h-full overflow-auto px-6 py-6">
       <h1 className="text-[28px] leading-9 font-semibold tracking-tight">竞赛</h1>
-      <p className="mt-2 text-[13px] text-muted-foreground">字段只来自采集到的原文。没有写明的报名时间显示为待确认，不会填一个日期。</p>
+      <p className="mt-2 text-[13px] text-muted-foreground">
+        重新读取时会打开每条通知的原文。主办方、时间和地点只在原文写明时填写。没有写明年月日的报名时间仍是待确认。
+      </p>
+      {contestSources.length > 0 ? (
+        <Button className="mt-3" variant="outline" disabled={refreshMutation.isPending} onClick={() => refreshMutation.mutate()}>
+          {refreshMutation.isPending ? '正在读取通知原文' : '重新读取通知'}
+        </Button>
+      ) : null}
+      {refreshMutation.error ? (
+        <p className="mt-2 text-[13px] text-destructive">
+          {refreshMutation.error instanceof ApiError ? refreshMutation.error.message : '通知原文没有读到'}
+        </p>
+      ) : null}
       {failed.length > 0 ? (
         <p className="mt-3 text-[13px] text-destructive">
           {failed.map((source) => `${source.name}：${source.last_error ?? '刷新失败'}`).join(' ')} 已采集的竞赛仍保留。
@@ -76,10 +107,19 @@ function CompetitionCard({
   onFeedback: () => void
 }) {
   const deadline = shown(contest.registration_deadline, 'registration_deadline', contest.field_status)
-  const start = shown(contest.event_start, 'event_start', contest.field_status)
+  const startText = dateText(contest.event_start)
+  const endText = dateText(contest.event_end)
+  const start = startText
+    ? endText
+      ? `${startText} 至 ${endText}`
+      : startText
+    : contest.field_status.includes('event_start')
+      ? '待确认'
+      : '原文没有写明'
   return (
     <li className="rounded-2xl bg-card px-3 py-3">
       <p className="text-[14px] font-medium">{contest.name}</p>
+      {contest.summary ? <p className="mt-2 text-[13px] leading-6 text-muted-foreground">{contest.summary}</p> : null}
       <p className="mt-1 text-[12px] text-muted-foreground">
         来源：{contest.source_name ?? '未知'} {contest.source_url ? `· ${contest.source_url}` : ''}
       </p>
@@ -104,6 +144,11 @@ function CompetitionCard({
         <Button variant="outline" disabled={pending || !contest.registration_deadline} onClick={() => onCalendar('registration_deadline')}>
           {contest.registration_deadline ? '把报名截止加入候选日历' : '报名时间未确认'}
         </Button>
+        {contest.event_start ? (
+          <Button variant="outline" disabled={pending} onClick={() => onCalendar('event_start')}>
+            把开始时间加入候选日历
+          </Button>
+        ) : null}
       </div>
       {contest.official_url ? (
         <a className="mt-2 inline-block text-[12px] underline" href={contest.official_url} target="_blank" rel="noreferrer">

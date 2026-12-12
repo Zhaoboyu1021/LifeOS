@@ -27,6 +27,7 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
   const [priority, setPriority] = useState<TodoDetail['priority']>('medium')
   const [category, setCategory] = useState('')
   const [due, setDue] = useState('')
+  const [repeat, setRepeat] = useState<TodoDetail['recurrence_rule']>(null)
   const [subtaskTitle, setSubtaskTitle] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -41,18 +42,27 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
   }
 
   const createMutation = useMutation({
-    mutationFn: (body: { title: string; parent_id?: string; priority?: TodoDetail['priority']; category?: string | null; due_at?: string | null }) =>
+    mutationFn: (body: {
+    title: string
+    parent_id?: string
+    priority?: TodoDetail['priority']
+    category?: string | null
+    due_at?: string | null
+    recurrence_rule?: TodoDetail['recurrence_rule']
+  }) =>
       saveTodo(session, {
         title: body.title,
         priority: body.priority ?? 'medium',
         category: body.category ?? null,
         due_at: body.due_at ?? null,
+        recurrence_rule: body.recurrence_rule ?? null,
         parent_id: body.parent_id ?? null,
       }),
     onSuccess: () => {
       setTitle('')
       setCategory('')
       setDue('')
+      setRepeat(null)
       setFormError(null)
       refresh()
     },
@@ -104,6 +114,7 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
             priority,
             category: category.trim() || null,
             due_at: due ? new Date(due).toISOString() : null,
+            recurrence_rule: repeat,
           })
         }}
       >
@@ -146,6 +157,22 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
             onChange={(event) => setDue(event.target.value)}
             className="mt-1 block h-8 rounded-md border border-border bg-card px-2"
           />
+        </label>
+        <label className="text-[13px]">
+          重复
+          <select
+            aria-label="重复"
+            value={repeat ?? ''}
+            onChange={(event) =>
+              setRepeat(event.target.value ? (event.target.value as TodoDetail['recurrence_rule']) : null)
+            }
+            className="mt-1 block h-8 rounded-md border border-border bg-card px-2"
+          >
+            <option value="">不重复</option>
+            <option value="FREQ=DAILY">每天</option>
+            <option value="FREQ=WEEKLY">每周</option>
+            <option value="FREQ=MONTHLY">每月</option>
+          </select>
         </label>
         <Button type="submit" disabled={createMutation.isPending}>
           添加
@@ -229,6 +256,9 @@ function TodoRow({
       <span className="text-muted-foreground">{priority}</span>
       {item.category ? <span className="text-muted-foreground">{item.category}</span> : null}
       {item.due_at ? <span className="text-muted-foreground">{toLocalInput(item.due_at).replace('T', ' ')}</span> : null}
+      {item.recurrence_rule === 'FREQ=DAILY' ? <span className="text-muted-foreground">每天</span> : null}
+      {item.recurrence_rule === 'FREQ=WEEKLY' ? <span className="text-muted-foreground">每周</span> : null}
+      {item.recurrence_rule === 'FREQ=MONTHLY' ? <span className="text-muted-foreground">每月</span> : null}
       <button type="button" className="ml-auto text-muted-foreground hover:text-destructive" onClick={onDelete}>
         删除
       </button>

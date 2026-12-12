@@ -4,16 +4,19 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.briefing import build_briefing
 from app.errors import ApiError
-from app.models import AppSetting, CalendarEvent, InformationItem, TodoItem, UserInterest, UserProfile
+from app.information import list_information
+from app.models import AppSetting, CalendarEvent, TodoItem, UserInterest, UserProfile
 from app.recurrence import as_utc, expand_occurrences, ranges_overlap
 from app.schemas import (
     DashboardToday,
     IdentityIn,
+    InterestIn,
+    InterestList,
     InterestOut,
     ProfileOut,
     ProfileUpdate,
@@ -158,6 +161,61 @@ def update_profile(db: Session, payload: ProfileUpdate) -> ProfileOut:
     return to_profile_out(db, profile)
 
 
+def list_interests(db: Session) -> InterestList:
+    profile = get_profile(db)
+    if profile is None:
+        return InterestList(items=[])
+    return InterestList(items=_interests(db, profile.id))
+
+
+def add_interest(db: Session, payload: InterestIn) -> InterestOut:
+    profile = get_profile(db)
+    if profile is None or profile.identity_type is None:
+        raise ApiError(409, "conflict", "请先选择身份")
+    value = payload.value.strip()
+    if not value:
+        raise ApiError(422, "validation_error", "标签不能为空")
+    existing = db.scalar(
+        select(UserInterest).where(
+            UserInterest.profile_id == profile.id,
+            UserInterest.kind == payload.kind,
+            UserInterest.value == value,
+        )
+    )
+    if existing is not None:
+        existing.active = True
+        existing.origin = payload.origin
+        db.commit()
+        db.refresh(existing)
+        return InterestOut(
+            id=existing.id,
+            kind=existing.kind,  # type: ignore[arg-type]
+            value=existing.value,
+            origin=existing.origin,  # type: ignore[arg-type]
+            active=existing.active,
+        )
+    row = UserInterest(
+        id=str(uuid4()),
+        profile_id=profile.id,
+        kind=payload.kind,
+        value=value,
+        origin=payload.origin,
+        active=True,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return InterestOut(id=row.id, kind=row.kind, value=row.value, origin=row.origin, active=row.active)  # type: ignore[arg-type]
+
+
+def delete_interest(db: Session, interest_id: str) -> None:
+    row = db.get(UserInterest, interest_id)
+    if row is None:
+        raise ApiError(404, "not_found", "没有这个标签")
+    db.delete(row)
+    db.commit()
+
+
 def _local_bounds() -> tuple[datetime, datetime, datetime]:
     local_now = datetime.now().astimezone()
     start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -168,7 +226,7 @@ def _local_bounds() -> tuple[datetime, datetime, datetime]:
 
 def dashboard_today(db: Session) -> DashboardToday:
     profile = get_profile(db)
-    start, end, horizon = _local_bounds()
+    start, _day_end, horizon = _local_bounds()
     confirmed = db.scalars(select(CalendarEvent).where(CalendarEvent.status == "confirmed")).all()
     courses: list[dict] = []
     upcoming: list[dict] = []
@@ -185,29 +243,43 @@ def dashboard_today(db: Session) -> DashboardToday:
             }
             if ranges_overlap(occ_start, finish, start, horizon):
                 upcoming.append(item)
-            if row.event_type in {"course", "exam"} and ranges_overlap(occ_start, finish, start, end):
-                courses.append(item)
-    courses.sort(key=lambda item: item["start_at"])
     upcoming.sort(key=lambda item: item["start_at"])
+    now = datetime.now(timezone.utc)
+    course_horizon = now + timedelta(days=180)
+    for row in confirmed:
+        if row.event_type not in {"course", "exam"}:
+            continue
+        for occ_start, _occ_end in expand_occurrences(row.start_at, row.end_at, row.recurrence_rule, now, course_horizon):
+            if as_utc(occ_start) < now:
+                continue
+            courses.append(
+                {
+                    "id": f"{row.id}@{occ_start.isoformat()}",
+                    "title": row.title,
+                    "event_type": row.event_type,
+                    "start_at": occ_start,
+                    "end_at": _occ_end,
+                    "status": row.status,
+                }
+            )
+    courses.sort(key=lambda item: item["start_at"])
+    courses = courses[:3]
     todo_rows = db.scalars(select(TodoItem).where(TodoItem.status == "open").order_by(TodoItem.due_at)).all()
     due_todos = []
     for row in todo_rows:
         if row.due_at is None:
             continue
         due_at = as_utc(row.due_at)
-        if start <= due_at < horizon:
+        if now <= due_at < horizon:
             due_todos.append((row, due_at))
-    info_rows = db.scalars(
-        select(InformationItem)
-        .where(or_(InformationItem.feedback.is_(None), InformationItem.feedback != "not_interested"))
-        .order_by(InformationItem.fetched_at.desc())
-        .limit(8)
-    ).all()
+    info_rows = list_information(db, category=None, query=None, include_hidden=False)[:8]
     due_soon = [
         {"id": row.id, "title": row.title, "kind": "todo", "due_at": due_at} for row, due_at in due_todos
     ]
     due_soon.extend(
-        {"id": item["id"], "title": item["title"], "kind": "event", "due_at": item["start_at"]} for item in upcoming
+        {"id": item["id"], "title": item["title"], "kind": "event", "due_at": item["start_at"]}
+        for item in upcoming
+        if as_utc(item["start_at"]) >= now
     )
     return DashboardToday(
         date=datetime.now().astimezone().date(),
@@ -231,7 +303,7 @@ def dashboard_today(db: Session) -> DashboardToday:
                 "published_at": row.published_at,
                 "fetched_at": row.fetched_at,
             }
-            for row in info_rows
+            for row, _score, _reason in info_rows
         ],
         briefing=build_briefing(db),
         upcoming_events=upcoming,

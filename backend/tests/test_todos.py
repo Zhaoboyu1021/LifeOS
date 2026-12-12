@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -41,6 +43,24 @@ def test_todo_subtasks_persist_and_parent_delete_removes_children(settings: Sett
         assert removed.json()["status"] == "deleted"
         remaining = restarted.get("/api/v1/todos", headers=headers)
         assert remaining.json()["items"] == []
+
+
+def test_weekly_todo_moves_its_due_date_forward_when_completed(client: TestClient) -> None:
+    headers = auth_headers()
+    due = datetime(2026, 12, 10, 1, 0, tzinfo=timezone.utc)
+    created = client.post(
+        "/api/v1/todos",
+        headers=headers,
+        json={"title": "每周复习", "due_at": due.isoformat(), "recurrence_rule": "FREQ=WEEKLY"},
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["recurrence_rule"] == "FREQ=WEEKLY"
+    completed = client.post(f"/api/v1/todos/{created.json()['id']}/complete", headers=headers)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "open"
+    assert completed.json()["completed_at"] is None
+    next_due = datetime.fromisoformat(completed.json()["due_at"])
+    assert next_due == due + timedelta(weeks=1)
 
 
 def test_todo_search_uses_the_database(client: TestClient) -> None:

@@ -6,7 +6,7 @@
 
 ## 安装
 
-Apple Silicon Mac 从 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases) 下载 `LifeOS-1.0.0-arm64.dmg`。安装包是 ad-hoc 签名，没有公证，系统会提示无法验证开发者。不要为此关闭系统保护。
+Apple Silicon Mac 从 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases) 下载 `LifeOS-1.1.0-arm64.dmg`。安装包是 ad-hoc 签名，没有公证，系统会提示无法验证开发者。不要为此关闭系统保护。1.0.0 仍可下载，1.1.0 的改动写在该版本的说明里。
 
 Windows 安装包还没有构建。构建步骤见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 

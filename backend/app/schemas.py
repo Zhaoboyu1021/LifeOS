@@ -29,6 +29,10 @@ class InterestOut(InterestIn):
     active: bool
 
 
+class InterestList(BaseModel):
+    items: list[InterestOut]
+
+
 class ProfileOut(BaseModel):
     id: str | None
     identity_type: IdentityType | None
@@ -210,6 +214,7 @@ class TodoIn(BaseModel):
     due_at: datetime | None = None
     parent_id: str | None = None
     calendar_event_id: str | None = None
+    recurrence_rule: RecurrenceRule | None = None
     status: TodoStatus = "open"
 
 
@@ -224,6 +229,7 @@ class TodoDetail(BaseModel):
     parent_id: str | None
     completed_at: datetime | None
     calendar_event_id: str | None
+    recurrence_rule: RecurrenceRule | None
     created_at: datetime
     updated_at: datetime
 
@@ -287,7 +293,8 @@ class ExtractedEventOut(BaseModel):
     confidence: float
     status: Literal["pending", "accepted", "rejected", "edited"]
     selected: bool
-    import_target: Literal["calendar", "todo"]
+    import_target: Literal["calendar", "todo", "both"]
+    recurrence_rule: RecurrenceRule | None
     excerpt: str | None
     duplicate_of: str | None
     calendar_event_id: str | None
@@ -301,7 +308,8 @@ class ExtractedEventPatch(BaseModel):
     start_time: str | None = None
     end_time: str | None = None
     location: str | None = Field(default=None, max_length=200)
-    import_target: Literal["calendar", "todo"] | None = None
+    import_target: Literal["calendar", "todo", "both"] | None = None
+    recurrence_rule: RecurrenceRule | None = None
     selected: bool | None = None
 
 
@@ -344,6 +352,14 @@ InfoCategory = Literal[
     "summer_school",
     "exchange",
     "campus",
+    "scholarship",
+    "postgraduate",
+    "conference",
+    "career",
+    "language",
+    "club",
+    "policy",
+    "opensource",
     "custom",
 ]
 SourceType = Literal["official_api", "rss", "web", "arxiv"]
@@ -403,6 +419,20 @@ class InformationOut(BaseModel):
 
 
 class InformationList(BaseModel):
+    items: list[InformationOut]
+
+
+class SearchIn(BaseModel):
+    q: str = Field(default="", max_length=80)
+    major: str = Field(default="", max_length=80)
+    role: str = Field(default="", max_length=80)
+
+
+class SearchOut(BaseModel):
+    category: InfoCategory
+    error: str | None
+    note: str | None = None
+    inserted: int
     items: list[InformationOut]
 
 

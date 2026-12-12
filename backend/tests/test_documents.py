@@ -96,6 +96,79 @@ def test_text_pdf_keeps_unknown_year_blank_until_confirmation(client: TestClient
     assert physics_todo["due_at"] is None
 
 
+def test_calendar_choice_is_imported_as_event_not_todo(client: TestClient) -> None:
+    body = _upload(client, "期末考试安排.pdf", _pdf(), "application/pdf")
+    physics = next(item for item in body["candidates"] if item["title"] == "大学物理")
+    assert physics["import_target"] == "todo"
+    patched = client.patch(
+        f"/api/v1/extracted-events/{physics['id']}",
+        headers=auth_headers(),
+        json={"import_target": "calendar", "event_date": "2026-12-21", "selected": True},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["import_target"] == "calendar"
+    confirmed = client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    events = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z", "status": "confirmed"},
+    )
+    physics_event = next(item for item in events.json()["items"] if item["title"] == "大学物理")
+    assert physics_event["all_day"] is True
+    start = datetime.fromisoformat(physics_event["start_at"]).astimezone()
+    assert (start.year, start.month, start.day) == (2026, 12, 21)
+    todos = client.get("/api/v1/todos", headers=auth_headers()).json()["items"]
+    assert all(item["title"] != "大学物理" for item in todos)
+
+
+def test_both_targets_create_an_event_and_a_todo(client: TestClient) -> None:
+    body = _upload(client, "期末考试安排.pdf", _pdf(), "application/pdf")
+    physics = next(item for item in body["candidates"] if item["title"] == "大学物理")
+    patched = client.patch(
+        f"/api/v1/extracted-events/{physics['id']}",
+        headers=auth_headers(),
+        json={"import_target": "both", "event_date": "2026-12-21", "selected": True},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["import_target"] == "both"
+    confirmed = client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    events = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z", "status": "confirmed"},
+    )
+    physics_event = next(item for item in events.json()["items"] if item["title"] == "大学物理")
+    assert physics_event["all_day"] is True
+    todos = client.get("/api/v1/todos", headers=auth_headers()).json()["items"]
+    assert [item["title"] for item in todos if item["title"] == "大学物理"] == ["大学物理"]
+
+
+def test_calendar_choice_without_a_date_is_not_written_as_todo(client: TestClient) -> None:
+    body = _upload(client, "期末考试安排.pdf", _pdf(), "application/pdf")
+    physics = next(item for item in body["candidates"] if item["title"] == "大学物理")
+    patched = client.patch(
+        f"/api/v1/extracted-events/{physics['id']}",
+        headers=auth_headers(),
+        json={"import_target": "calendar", "selected": True},
+    )
+    assert patched.status_code == 200, patched.text
+    confirmed = client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    assert confirmed.status_code == 422
+    assert "请先填写日期" in confirmed.json()["error"]["message"]
+    events = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z"},
+    )
+    assert events.json()["items"] == []
+    todos = client.get("/api/v1/todos", headers=auth_headers()).json()["items"]
+    assert todos == []
+    documents = client.get("/api/v1/documents", headers=auth_headers())
+    assert documents.json()["items"][0]["import_status"] == "pending"
+
+
 def test_unchecked_candidate_is_not_imported(client: TestClient) -> None:
     body = _upload(client, "期末考试安排.pdf", _pdf(), "application/pdf")
     math = next(item for item in body["candidates"] if item["title"] == "高等数学")
@@ -132,6 +205,107 @@ def test_excel_uses_real_cells_and_does_not_invent_a_year(client: TestClient) ->
     assert preview.content.startswith(b"PK")
 
 
+def _pdf_line(*lines: str) -> bytes:
+    document = pymupdf.open()
+    page = document.new_page()
+    for index, text in enumerate(lines):
+        page.insert_text(pymupdf.Point(36, 80 + index * 36), text, fontname="china-s", fontsize=11)
+    payload = document.tobytes()
+    document.close()
+    return payload
+
+
+def test_same_day_course_keeps_its_color_label(client: TestClient) -> None:
+    day = datetime(2026, 12, 28, 0, 0).astimezone().astimezone(timezone.utc)
+    labeled = client.post(
+        "/api/v1/events",
+        headers=auth_headers(),
+        json={
+            "title": "模式识别",
+            "event_type": "course",
+            "start_at": day.isoformat(),
+            "all_day": True,
+            "color": "#ff9500",
+        },
+    )
+    assert labeled.status_code == 200, labeled.text
+    exam_start = datetime(2026, 12, 28, 13, 0).astimezone().astimezone(timezone.utc)
+    exam_end = datetime(2026, 12, 28, 14, 40).astimezone().astimezone(timezone.utc)
+    red = client.post(
+        "/api/v1/events",
+        headers=auth_headers(),
+        json={
+            "title": "[SAI13002]模式识别",
+            "event_type": "exam",
+            "start_at": exam_start.isoformat(),
+            "end_at": exam_end.isoformat(),
+            "color": "#ff3b30",
+            "origin": "document",
+        },
+    )
+    assert red.status_code == 200, red.text
+    other = client.post(
+        "/api/v1/events",
+        headers=auth_headers(),
+        json={
+            "title": "软件工程",
+            "event_type": "course",
+            "start_at": day.isoformat(),
+            "all_day": True,
+            "color": "#af52de",
+        },
+    )
+    assert other.status_code == 200, other.text
+    body = _upload(
+        client,
+        "期末考试安排.pdf",
+        _pdf_line(
+            "2026-12-28 13:00-14:40 [SAI13002]模式识别 地点：A301",
+            "2026年12月29日 10:20-12:00 自然语言处理 地点：B202",
+        ),
+        "application/pdf",
+    )
+    course = next(item for item in body["candidates"] if "模式识别" in item["title"])
+    client.patch(
+        f"/api/v1/extracted-events/{course['id']}",
+        headers=auth_headers(),
+        json={"selected": True, "import_target": "calendar"},
+    )
+    confirmed = client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    listed = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-28T00:00:00Z", "end": "2026-12-29T00:00:00Z", "status": "confirmed"},
+    )
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["items"]
+    titles = [item["title"] for item in rows]
+    assert titles.count("模式识别") == 1
+    assert "[SAI13002]模式识别" not in titles
+    assert "软件工程" in titles
+    kept = next(item for item in rows if item["title"] == "模式识别")
+    assert kept["color"] == "#ff9500"
+    assert kept["all_day"] is False
+    detail = client.get(f"/api/v1/events/{kept['event_id']}", headers=auth_headers())
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["location"] == "A301"
+    assert detail.json()["title"] == "模式识别"
+    start = datetime.fromisoformat(kept["start_at"])
+    assert start.astimezone().hour == 13
+    untouched = next(item for item in rows if item["title"] == "软件工程")
+    assert untouched["color"] == "#af52de"
+    assert untouched["all_day"] is True
+    created = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-29T00:00:00Z", "end": "2026-12-30T00:00:00Z", "status": "confirmed"},
+    )
+    fresh = next(item for item in created.json()["items"] if item["title"] == "自然语言处理")
+    assert fresh["color"] in {"#007aff", "#ff9500", "#af52de", "#34c759", "#5ac8fa", "#8e8e93"}
+    assert fresh["all_day"] is False
+
+
 def test_duplicate_exam_is_not_imported_twice(client: TestClient) -> None:
     start = datetime(2026, 12, 20, 9, 0).astimezone().astimezone(timezone.utc)
     end = datetime(2026, 12, 20, 11, 0).astimezone().astimezone(timezone.utc)
@@ -162,6 +336,109 @@ def test_duplicate_exam_is_not_imported_twice(client: TestClient) -> None:
         params={"start": "2026-12-20T00:00:00Z", "end": "2026-12-21T00:00:00Z", "status": "confirmed"},
     )
     assert [item["title"] for item in listed.json()["items"]] == ["高等数学"]
+
+
+def test_replacing_an_import_updates_the_existing_event(client: TestClient) -> None:
+    body = _upload(client, "期末考试安排.pdf", _pdf(), "application/pdf")
+    first = client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    assert first.status_code == 200, first.text
+    math = next(item for item in body["candidates"] if item["title"] == "高等数学")
+    patched = client.patch(
+        f"/api/v1/extracted-events/{math['id']}",
+        headers=auth_headers(),
+        json={"title": "高等数学补考", "selected": True},
+    )
+    assert patched.status_code == 200, patched.text
+    replaced = client.post(
+        f"/api/v1/imports/{body['import_id']}/confirm?replace=true",
+        headers=auth_headers(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    events = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z", "status": "confirmed"},
+    )
+    titles = [item["title"] for item in events.json()["items"]]
+    assert titles.count("高等数学补考") == 1
+    assert "高等数学" not in titles
+
+
+def test_keeping_previous_import_still_adds_a_newly_checked_item(client: TestClient) -> None:
+    body = _upload(client, "期末考试安排.pdf", _pdf(), "application/pdf")
+    physics = next(item for item in body["candidates"] if item["title"] == "大学物理")
+    client.patch(
+        f"/api/v1/extracted-events/{physics['id']}",
+        headers=auth_headers(),
+        json={"selected": False},
+    )
+    client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    client.patch(
+        f"/api/v1/extracted-events/{math_id(body)}",
+        headers=auth_headers(),
+        json={"title": "不应替换的高等数学"},
+    )
+    client.patch(
+        f"/api/v1/extracted-events/{physics['id']}",
+        headers=auth_headers(),
+        json={"selected": True, "event_date": "2026-12-21", "import_target": "calendar"},
+    )
+    kept = client.post(f"/api/v1/imports/{body['import_id']}/confirm?replace=false", headers=auth_headers())
+    assert kept.status_code == 200, kept.text
+    events = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z", "status": "confirmed"},
+    )
+    titles = [item["title"] for item in events.json()["items"]]
+    assert "高等数学" in titles
+    assert "不应替换的高等数学" not in titles
+    assert "大学物理" in titles
+
+
+def test_deleting_a_document_keeps_imported_events_and_todos(client: TestClient, settings: Settings) -> None:
+    body = _upload(client, "期末考试安排.pdf", _pdf(), "application/pdf")
+    client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    deleted = client.delete(f"/api/v1/documents/{body['id']}", headers=auth_headers())
+    assert deleted.status_code == 200, deleted.text
+    documents = client.get("/api/v1/documents", headers=auth_headers())
+    assert documents.json()["items"] == []
+    assert list((settings.data_dir / "uploads").glob("*")) == []
+    events = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z", "status": "confirmed"},
+    )
+    assert any(item["title"] == "高等数学" for item in events.json()["items"])
+    todos = client.get("/api/v1/todos", headers=auth_headers())
+    assert any(item["title"] == "大学物理" for item in todos.json()["items"])
+
+
+def math_id(body: dict) -> str:
+    return next(item["id"] for item in body["candidates"] if item["title"] == "高等数学")
+
+
+def test_exam_choice_and_weekly_repeat_are_written_to_the_calendar(client: TestClient) -> None:
+    body = _upload(client, "课表.pdf", _pdf(), "application/pdf")
+    math = next(item for item in body["candidates"] if item["title"] == "高等数学")
+    patched = client.patch(
+        f"/api/v1/extracted-events/{math['id']}",
+        headers=auth_headers(),
+        json={"event_type": "exam", "recurrence_rule": "FREQ=WEEKLY", "selected": True, "import_target": "calendar"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["event_type"] == "exam"
+    assert patched.json()["recurrence_rule"] == "FREQ=WEEKLY"
+    confirmed = client.post(f"/api/v1/imports/{body['import_id']}/confirm", headers=auth_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    events = client.get(
+        "/api/v1/events",
+        headers=auth_headers(),
+        params={"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z", "status": "confirmed"},
+    )
+    saved = next(item for item in events.json()["items"] if item["title"] == "高等数学")
+    assert saved["event_type"] == "exam"
+    assert saved["recurrence_rule"] == "FREQ=WEEKLY"
 
 
 def test_corrupt_pdf_is_stored_as_failed(client: TestClient) -> None:
