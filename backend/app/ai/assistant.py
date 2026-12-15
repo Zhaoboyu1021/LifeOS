@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 from app.ai.briefing import build_briefing
 from app.ai.provider import ProviderError, chat_completion, message_content
 from app.ai.secrets import key_is_set, model_key, set_model_key
+from app.adapters.feed import FeedError, parse_feed
+from app.adapters.http_source import FetchError, http_get, web_search_url
 from app.errors import ApiError
 from app.information import add_calendar_candidate, set_feedback
 from app.models import (
@@ -21,6 +23,7 @@ from app.models import (
     Competition,
     Conversation,
     ConversationMessage,
+    ExtractedEvent,
     InformationItem,
     TodoItem,
     UserProfile,
@@ -114,6 +117,28 @@ def post_message(db: Session, conversation_id: str, content: str, transport=None
             created_at=now,
         )
     )
+    clarified = _answer_time_question(db, conversation.id, text)
+    if clarified is not None:
+        message = ConversationMessage(
+            id=str(uuid4()),
+            conversation_id=conversation.id,
+            role="assistant",
+            content=clarified,
+            sources={"items": []},
+            created_at=utcnow(),
+        )
+        db.add(message)
+        db.commit()
+        db.refresh(message)
+        return {
+            "conversation_id": conversation.id,
+            "message_id": message.id,
+            "answer": clarified,
+            "sources": [],
+            "confirmations": [],
+            "rejected_tools": [],
+            "available": True,
+        }
     facts = collect_facts(db, text)
     settings = read_settings(db)
     key = model_key()
@@ -143,7 +168,7 @@ def post_message(db: Session, conversation_id: str, content: str, transport=None
             answer = model_answer if _grounded(model_answer, text, facts) else render_facts(facts)
             if not answer.strip():
                 answer = render_facts(facts)
-    sources = [_source_dict(fact) for fact in facts]
+    sources = reference_links(text)
     message = ConversationMessage(
         id=str(uuid4()),
         conversation_id=conversation.id,
@@ -375,6 +400,164 @@ def _parse_json(content: str) -> dict:
         except json.JSONDecodeError:
             return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+_REQUEST_WORDS = (
+    "请帮我",
+    "帮我",
+    "请给我",
+    "给我",
+    "我想要",
+    "我想",
+    "我要",
+    "能不能",
+    "可不可以",
+    "可以",
+    "麻烦你",
+    "麻烦",
+    "请你",
+    "请",
+    "整理一下",
+    "整理",
+    "总结一下",
+    "总结",
+    "介绍一下",
+    "介绍",
+    "看看",
+    "查一下",
+    "查查",
+    "写一下",
+    "说一下",
+    "讲一下",
+    "一下",
+    "最近的",
+    "最近",
+)
+
+
+def _search_query(question: str) -> str:
+    text = " ".join(question.split())
+    changed = True
+    while changed and text:
+        changed = False
+        for word in _REQUEST_WORDS:
+            if text.startswith(word):
+                text = text[len(word) :].strip()
+                changed = True
+                break
+    text = "".join(text.split("的"))
+    text = " ".join(text.split())
+    return text[:80] if len(text) >= 2 else ""
+
+
+def ask_time_questions(db: Session, questions: list[dict]) -> None:
+    if not questions:
+        return
+    existing = list_conversations(db)
+    conversation = existing[0] if existing else create_conversation(db, "识别里的时间")
+    now = utcnow()
+    conversation.updated_at = now
+    for item in questions:
+        db.add(
+            ConversationMessage(
+                id=str(uuid4()),
+                conversation_id=conversation.id,
+                role="assistant",
+                content=str(item["question"]),
+                sources={
+                    "items": [],
+                    "time_question": {
+                        "candidate_id": str(item["candidate_id"]),
+                        "start_hour": int(item["start_hour"]),
+                        "start_minute": int(item["start_minute"]),
+                        "end_hour": int(item["end_hour"]),
+                        "end_minute": int(item["end_minute"]),
+                    },
+                },
+                created_at=now,
+            )
+        )
+    db.flush()
+
+
+def _answer_time_question(db: Session, conversation_id: str, text: str) -> str | None:
+    choice = _time_choice(text)
+    if choice is None:
+        return None
+    pending = _pending_time_question(db, conversation_id)
+    if pending is None:
+        return None
+    message, question = pending
+    row = db.get(ExtractedEvent, str(question.get("candidate_id") or ""))
+    raw = message.sources if isinstance(message.sources, dict) else {}
+    message.sources = {**raw, "time_question": {**question, "resolved": True}}
+    if row is None or row.status != "pending":
+        return "这条识别结果已经不在了，没有改时间。"
+    start_hour = int(question["start_hour"])
+    end_hour = int(question["end_hour"])
+    start_minute = int(question.get("start_minute") or 0)
+    end_minute = int(question.get("end_minute") or 0)
+    if choice == "evening":
+        if start_hour < 12:
+            start_hour += 12
+        if end_hour < 12:
+            end_hour += 12
+    start = f"{start_hour:02d}:{start_minute:02d}"
+    end = f"{end_hour:02d}:{end_minute:02d}"
+    if end <= start:
+        return "这个时间没法写成一段，没有改识别结果。"
+    row.start_time = start
+    row.end_time = end
+    review = [item for item in row.needs_review if item not in {"start_time", "end_time"}] if isinstance(row.needs_review, list) else []
+    row.needs_review = review
+    if row.event_date:
+        row.import_target = "calendar"
+    period = "晚上" if choice == "evening" else "上午"
+    return f"已把「{row.title}」记成{period} {start} 到 {end}。时间写在识别结果里，确认后才会进入日历。"
+
+
+def _pending_time_question(db: Session, conversation_id: str) -> tuple[ConversationMessage, dict] | None:
+    for message in reversed(list_messages(db, conversation_id)):
+        if message.role != "assistant" or not isinstance(message.sources, dict):
+            continue
+        question = message.sources.get("time_question")
+        if isinstance(question, dict) and question.get("resolved") is not True and question.get("candidate_id"):
+            return message, question
+    return None
+
+
+def _time_choice(text: str) -> str | None:
+    if len(text) > 40:
+        return None
+    if any(word in text for word in ("上午", "早上", "清晨")):
+        return "morning"
+    if any(word in text for word in ("晚上", "夜里", "晚间")):
+        return "evening"
+    return None
+
+
+def reference_links(question: str) -> list[dict[str, str]]:
+    query = _search_query(question)
+    if len(query) < 2:
+        return []
+    try:
+        payload = http_get(web_search_url(query))
+        found = parse_feed(payload)
+    except (FetchError, FeedError):
+        logger.info("reference search failed")
+        return []
+    links: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in found:
+        url = (item.canonical_url or "").strip()
+        title = " ".join((item.title or "").split())
+        if not title or not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        seen.add(url)
+        links.append({"source_type": "link", "source_id": url[:300], "title": title[:300], "url": url[:500]})
+        if len(links) == 5:
+            break
+    return links
 
 
 def _source_dict(fact: Fact) -> dict[str, str]:

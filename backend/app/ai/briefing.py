@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AppSetting, CalendarEvent, InformationItem, TodoItem, utcnow
+from app.models import AppSetting, CalendarEvent, TodoItem, utcnow
 from app.recurrence import as_utc, expand_occurrences, ranges_overlap
 
 BRIEFING_KEY = "daily_briefing"
@@ -31,17 +31,6 @@ def build_briefing(db: Session) -> str | None:
     ]
     if todos:
         lines.append("未完成待办：" + "、".join(todos) + "。")
-    infos = [
-        row.title
-        for row in db.scalars(
-            select(InformationItem)
-            .where(or_(InformationItem.feedback.is_(None), InformationItem.feedback != "not_interested"))
-            .order_by(InformationItem.fetched_at.desc())
-            .limit(3)
-        ).all()
-    ]
-    if infos:
-        lines.append("新资讯：" + "、".join(infos) + "。")
     if not lines:
         return None
     return "".join(lines)

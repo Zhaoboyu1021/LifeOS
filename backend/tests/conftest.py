@@ -10,6 +10,15 @@ from app.main import create_app
 
 
 @pytest.fixture(autouse=True)
+def _quiet_system_calendar():
+    from app.system_calendar import NullCalendar, use_writer
+
+    use_writer(NullCalendar())
+    yield
+    use_writer(None)
+
+
+@pytest.fixture(autouse=True)
 def _clear_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.ai.secrets import clear_model_key
 

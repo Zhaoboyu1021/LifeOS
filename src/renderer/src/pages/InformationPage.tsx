@@ -177,7 +177,7 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
     <div className="h-full overflow-auto px-6 py-6">
       <h1 className="text-[28px] leading-9 font-semibold tracking-tight">资讯</h1>
       <p className="mt-2 text-[13px] text-muted-foreground">
-        没有填写专业和岗位时，实习招聘搜索公开的实习页面。填了专业或岗位后，会按这个词重新搜索岗位，换一个专业结果会跟着换。其他关键词仍从论文等已有来源采集。来源连不上时保留上次的结果，不补写新内容。
+        搜索先查公开网页。只有搜索词里写了「科研」才从论文来源采集。实习招聘仍查公开的实习页面；填了专业或岗位后会按这个词重新搜索，换一个专业结果会跟着换。来源连不上时保留上次的结果，不补写新内容。
       </p>
       <form
         className="mt-4"

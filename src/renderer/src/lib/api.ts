@@ -18,6 +18,7 @@ import type {
   UploadedDocument,
   AssistantReply,
   Confirmation,
+  ConversationMessage,
   ModelStatus,
 } from '@/types'
 
@@ -103,6 +104,36 @@ export function saveSettings(session: Session, patch: Partial<AppSettings>) {
   })
 }
 
+export async function uploadBackground(session: Session, file: File) {
+  const body = new FormData()
+  body.append('file', file)
+  const response = await fetch(`${session.baseUrl}/api/v1/settings/background`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.token}` },
+    body,
+  })
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: { message?: string } } | null
+    throw new ApiError(payload?.error?.message ?? '背景没有保存', response.status)
+  }
+  return (await response.json()) as { background: boolean }
+}
+
+export function clearBackground(session: Session) {
+  return apiRequest<{ background: boolean }>(session, '/api/v1/settings/background', { method: 'DELETE' })
+}
+
+export async function fetchBackgroundBlob(session: Session) {
+  const response = await fetch(`${session.baseUrl}/api/v1/settings/background`, {
+    headers: { Authorization: `Bearer ${session.token}` },
+  })
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: { message?: string } } | null
+    throw new ApiError(payload?.error?.message ?? '背景没有读出来', response.status)
+  }
+  return response.blob()
+}
+
 export type EventDraft = {
   title: string
   event_type: EventType
@@ -142,7 +173,7 @@ export function saveEvent(session: Session, draft: EventDraft, eventId?: string)
 }
 
 export function deleteEvent(session: Session, eventId: string) {
-  return apiRequest<{ status: string }>(session, `/api/v1/events/${eventId}`, { method: 'DELETE' })
+  return apiRequest<{ status: string; sync_error: string | null }>(session, `/api/v1/events/${eventId}`, { method: 'DELETE' })
 }
 
 export function confirmEvent(session: Session, eventId: string) {
@@ -314,6 +345,29 @@ export function createConversation(session: Session) {
   return apiRequest<{ id: string }>(session, '/api/v1/conversations', { method: 'POST', body: JSON.stringify({}) })
 }
 
+export function fetchConversations(session: Session) {
+  return apiRequest<{ items: { id: string }[] }>(session, '/api/v1/conversations')
+}
+
+export function fetchConversationMessages(session: Session, conversationId: string) {
+  return apiRequest<{ items: ConversationMessage[]; confirmations: Confirmation[] }>(
+    session,
+    `/api/v1/conversations/${conversationId}/messages`,
+  )
+}
+
+export async function loadSecretaryThread(session: Session): Promise<{
+  conversationId: string | null
+  messages: ConversationMessage[]
+  confirmations: Confirmation[]
+}> {
+  const list = await fetchConversations(session)
+  const latest = list.items[0]
+  if (!latest) return { conversationId: null, messages: [], confirmations: [] }
+  const body = await fetchConversationMessages(session, latest.id)
+  return { conversationId: latest.id, messages: body.items, confirmations: body.confirmations }
+}
+
 export function sendAssistantMessage(session: Session, conversationId: string, content: string) {
   return apiRequest<AssistantReply>(session, `/api/v1/conversations/${conversationId}/messages`, {
     method: 'POST',
@@ -326,6 +380,43 @@ export function decideConfirmation(session: Session, actionId: string, decision:
     method: 'POST',
     body: JSON.stringify({ decision }),
   })
+}
+
+async function errorFrom(response: Response): Promise<ApiError> {
+  const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null
+  return new ApiError(body?.error?.message ?? '请求失败', response.status)
+}
+
+export async function downloadDataExport(session: Session): Promise<void> {
+  const response = await fetch(`${session.baseUrl}/api/v1/data/export`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.token}` },
+  })
+  if (!response.ok) throw await errorFrom(response)
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'lifeos-export.zip'
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+export function importDataExport(session: Session, file: File) {
+  const body = new FormData()
+  body.append('file', file)
+  return fetch(`${session.baseUrl}/api/v1/data/import`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.token}` },
+    body,
+  }).then(async (response) => {
+    if (!response.ok) throw await errorFrom(response)
+    return (await response.json()) as { status: string }
+  })
+}
+
+export function purgeLocalData(session: Session) {
+  return apiRequest<{ status: string }>(session, '/api/v1/data/purge', { method: 'POST' })
 }
 
 export async function fetchDocumentFile(session: Session, documentId: string) {

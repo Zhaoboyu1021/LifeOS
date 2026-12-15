@@ -12,6 +12,7 @@ from app.models import CalendarEvent, UserProfile, utcnow
 from app.recurrence import as_utc, expand_occurrences, ranges_overlap
 from app.reminders import clear_pending_reminders, sync_event_reminder
 from app.schemas import ConflictOut, EventIn, EventMutation, EventOut, OccurrenceOut
+from app.system_calendar import push_event, remove_pushed
 
 EVENT_TYPES = frozenset({"course", "exam", "assignment", "competition", "research", "internship", "personal"})
 DEFAULT_COLORS = {
@@ -202,8 +203,7 @@ def create_event(db: Session, payload: EventIn, *, dedup_key: str | None = None)
     sync_event_reminder(db, event)
     db.commit()
     db.refresh(event)
-    conflicts = find_conflicts(db, event.start_at, event.end_at, event.recurrence_rule, event.id)
-    return EventMutation(event=to_event_out(event), conflicts=conflicts)
+    return _mutation(db, event)
 
 
 def update_event(db: Session, event_id: str, payload: EventIn) -> EventMutation:
@@ -212,15 +212,16 @@ def update_event(db: Session, event_id: str, payload: EventIn) -> EventMutation:
     sync_event_reminder(db, event)
     db.commit()
     db.refresh(event)
-    conflicts = find_conflicts(db, event.start_at, event.end_at, event.recurrence_rule, event.id)
-    return EventMutation(event=to_event_out(event), conflicts=conflicts)
+    return _mutation(db, event)
 
 
-def delete_event(db: Session, event_id: str) -> None:
+def delete_event(db: Session, event_id: str) -> str | None:
     event = _require(db, event_id)
+    removed_id = event.id
     clear_pending_reminders(db, "event", [event.id])
     db.delete(event)
     db.commit()
+    return remove_pushed(db, removed_id)
 
 
 def read_event(db: Session, event_id: str) -> EventOut:
@@ -234,5 +235,9 @@ def confirm_event(db: Session, event_id: str) -> EventMutation:
     sync_event_reminder(db, event)
     db.commit()
     db.refresh(event)
+    return _mutation(db, event)
+
+
+def _mutation(db: Session, event: CalendarEvent) -> EventMutation:
     conflicts = find_conflicts(db, event.start_at, event.end_at, event.recurrence_rule, event.id)
-    return EventMutation(event=to_event_out(event), conflicts=conflicts)
+    return EventMutation(event=to_event_out(event), conflicts=conflicts, sync_error=push_event(db, event))

@@ -1,6 +1,6 @@
 # 接口规划
 
-状态：2026-12-09。下表里除导出和清除外，路径已经实现。实际路由以 `backend/app/api.py` 为准。
+状态：2026-12-14。导出、导入和清除已经实现。实际路由以 `backend/app/api.py` 为准。
 
 ## 约定
 
@@ -33,12 +33,14 @@
 | PUT | /api/v1/profile | 保存学生画像。社会人士不能借此进入完整工作台 |
 | POST | /api/v1/profile/identity | 记录身份选择 |
 | GET, POST, DELETE | /api/v1/interests | 读取、添加和删除画像标签。添加时 body 标明 kind 与 explicit 或 inferred。同一个词不会重复添加 |
-| GET, PATCH | /api/v1/settings | 主题、关闭窗口、开机启动和识别设置。不接收密钥 |
+| GET, PATCH | /api/v1/settings | 主题、关闭窗口、开机启动、系统日历、是否已有自定义背景和识别设置。不接收密钥。打开系统日历时，把已确认日程写入系统「日历」里名为 LifeOS 的那一本；写不进去时设置保持关闭。关掉时删除这本日历 |
+| GET, POST, DELETE | /api/v1/settings/background | 读取、更换或去掉窗口背景。只接受 PNG、JPG、WEBP 和 GIF，最大 8 MB。图片存在本机 `uploads/appearance`，不进入文件列表，也不会发给模型。清除本地数据时一起删掉 |
 | PUT, DELETE | /api/v1/model-key | 主进程把解密后的密钥放进进程内存，或清除它 |
 | GET | /api/v1/model/status | 是否已配置地址、模型名和密钥。不返回密钥 |
 | POST | /api/v1/model/test | 做一次最小连通性请求，错误信息不回显密钥 |
-| POST | /api/v1/data/export | 未实现。不导出数据 |
-| POST | /api/v1/data/purge | 未实现。不清除历史 |
+| POST | /api/v1/data/export | 下载 `lifeos-export.zip`。里面是一份一致的 SQLite 快照和 `uploads` 里的文件。不含 `model-key.bin` |
+| POST | /api/v1/data/import | 用这份 zip 替换本机的画像、日历、待办、文件、资讯、对话和主题。数据库版本必须相同，否则不写入。密钥不换。数据库已经换上但文件没换完时，返回错误并提示再导入一次 |
+| POST | /api/v1/data/purge | 删除画像、日历、待办、上传文件、资讯和对话。主题、模型地址和密钥保留。记录没删成时，原来的数据还在 |
 
 ## 概览、日历、待办
 
@@ -46,7 +48,7 @@
 | --- | --- | --- |
 | GET | /api/v1/dashboard/today | 最近的课程与考试是接下来最多 3 次已确认的课程或考试，包含每周重复，并带开始时间。同时返回待办、临近截止、新资讯、简报和近期日程 |
 | GET, POST | /api/v1/events | 按范围查询、创建 |
-| GET, PATCH, DELETE | /api/v1/events/{id} | 读取、修改、删除 |
+| GET, PATCH, DELETE | /api/v1/events/{id} | 读取、修改、删除。系统日历开着时，已确认日程会跟着写入或删除；没写进系统日历时，LifeOS 里的记录仍然保存，并带上 `sync_error` |
 | GET | /api/v1/events/conflicts | 查询重叠的已确认事件 |
 | POST | /api/v1/events/{id}/confirm | 把 pending 事件确认为正式日程 |
 | GET, POST | /api/v1/todos | 查询和创建，支持 parent_id。`recurrence_rule` 可为每天、每周或每月；有截止时间时，完成一次会把截止顺延并保持未完成 |
@@ -72,7 +74,7 @@
 | GET, POST, PATCH, DELETE | /api/v1/sources | 管理信息源 |
 | POST | /api/v1/sources/{id}/fetch | 手动刷新一个源 |
 | GET | /api/v1/information | 搜索、分类、排序。画像里有标签时，默认只返回标题、摘要或类别对得上的条目；用 q 搜索时仍按关键词查找 |
-| POST | /api/v1/information/search | 按关键词采集公开条目。实习招聘走公开网页搜索，并可带 `major`、`role` 筛选专业和岗位；其他词仍向 arXiv 采集。已有来源的检索条件不变 |
+| POST | /api/v1/information/search | 按关键词采集公开条目。默认向公开网页搜索。搜索词里有「科研」才向 arXiv 采集。实习招聘仍走公开网页，并可带 `major`、`role` 筛选专业和岗位。不是这次搜索建出来的来源，检索条件不变 |
 | DELETE | /api/v1/information/{id} | 删除这一条。已写入日历或待办的内容保留。同一来源再次刷新时不会把这条重新采集回来 |
 | POST | /api/v1/information/{id}/feedback | 已读、收藏、不感兴趣 |
 | GET | /api/v1/competitions | 竞赛列表和详情字段 |
@@ -90,8 +92,9 @@
 | GET | /api/v1/jobs/{job_id}/logs | 任务日志 |
 | POST | /api/v1/jobs/{job_id}/run | 手动跑一次 |
 | GET | /api/v1/notifications | 本机通知记录 |
-| POST, GET | /api/v1/conversations | 创建和列出会话 |
+| POST, GET | /api/v1/conversations | 创建和列出会话。列表按最近更新排在前面 |
+| GET | /api/v1/conversations/{id}/messages | 按时间返回用户和助手的消息。助手消息带 sources |
 | POST | /api/v1/conversations/{id}/messages | 发送用户消息并返回助手结果 |
 | POST | /api/v1/assistant/confirmations/{id} | 确认或拒绝一个待执行动作 |
 
-助手消息的响应包含 `sources`。没有来源的外部事实不写成确定结论。确认动作过期或已被拒绝时返回冲突错误，不重复执行。
+助手消息下面的 `sources` 是这次问题在公开网页上搜到的参考链接，最多 5 条。本机日程、待办和资讯不列在这里。搜不到或页面读不出来时留空，不编造地址。没有来源的外部事实不写成确定结论。确认动作过期或已被拒绝时返回冲突错误，不重复执行。

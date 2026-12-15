@@ -13,7 +13,8 @@ from openpyxl import Workbook
 from PIL import Image, ImageDraw, ImageFont
 
 from app.config import Settings
-from app.files.multimodal import candidates_from_model_text
+from app.files.multimodal import candidates_from_model_text, summarize_transcript
+from app.files.parse_schedule import CandidateDraft
 from app.main import create_app
 from tests.conftest import auth_headers
 
@@ -468,6 +469,138 @@ def test_oversize_file_is_rejected(tmp_path) -> None:
     assert response.status_code == 413
 
 
+def test_chat_screenshot_keeps_a_relative_day_and_asks_about_an_ambiguous_clock() -> None:
+    source = "\n".join(
+        [
+            "2026-12-15 19:52",
+            "我们班最终期末学业辅导的宣讲科目是计算机系统导论，计划在下周举行",
+            "2026-12-15 19:53",
+            "时间好像是下周一",
+            "2026-12-15 19:54",
+            "8到10",
+        ]
+    )
+    content = json.dumps(
+        {
+            "candidates": [
+                {
+                    "title": "计算机系统导论学业辅导宣讲",
+                    "date": "2026-12-15",
+                    "start_time": "08:00",
+                    "end_time": "10:00",
+                    "location": "教学楼",
+                }
+            ]
+        }
+    )
+    drafts = candidates_from_model_text(source, content, "course")
+    assert len(drafts) == 1
+    draft = drafts[0]
+    assert draft.event_date == date(2026, 12, 21)
+    assert draft.date_text == "下周一"
+    assert draft.start_time is None
+    assert draft.end_time is None
+    assert draft.location is None
+    assert draft.time_question is not None
+    assert "上午" in draft.time_question
+    assert "晚上" in draft.time_question
+    assert draft.ambiguous_clock == (8, 0, 10, 0)
+
+
+def test_notice_text_is_one_event_when_the_model_returns_nothing() -> None:
+    source = "\n".join(
+        [
+            "香椿芽儿",
+            "2026-12-15 19:52",
+            "我们班最终期未学业辅导的宣讲科目是计算机系统导论，计划在下周举行，",
+            "现在发起投票，同学们可以选择自己适合的时间（尽量多投）",
+            "时间好像是下周一",
+            "2026-12-15 19:53",
+            "8到10",
+            "2026-12-15 19:54",
+        ]
+    )
+    drafts = summarize_transcript(source, "course")
+    assert len(drafts) == 1
+    assert drafts[0].title == "计算机系统导论学业辅导宣讲"
+    assert drafts[0].event_date == date(2026, 12, 21)
+    assert drafts[0].start_time is None
+    assert drafts[0].location is None
+    assert drafts[0].time_question is not None
+    fenced = "```json\n" + json.dumps(
+        {"candidates": [{"title": "计算机系统导论", "date": None, "start_time": None, "end_time": None, "location": None}]}
+    ) + "\n```"
+    parsed = candidates_from_model_text(source, fenced, "course")
+    assert parsed[0].title == "计算机系统导论"
+    assert parsed[0].event_date == date(2026, 12, 21)
+
+
+def test_upload_summarizes_the_notice_when_the_model_fails(client: TestClient, monkeypatch) -> None:
+    saved = client.patch(
+        "/api/v1/settings",
+        headers=auth_headers(),
+        json={"recognition": {"mode": "local", "base_url": "https://example.com/v1", "model": "demo"}},
+    )
+    assert saved.status_code == 200, saved.text
+    keyed = client.put("/api/v1/model-key", headers=auth_headers(), json={"api_key": "sk-test-should-not-leak"})
+    assert keyed.status_code == 200, keyed.text
+    source = "\n".join(
+        [
+            "2026-12-15 19:52",
+            "我们班最终期未学业辅导的宣讲科目是计算机系统导论，计划在下周举行，",
+            "时间好像是下周一",
+            "8到10",
+        ]
+    )
+    junk = CandidateDraft(
+        title="8到10",
+        event_type="course",
+        event_date=None,
+        start_time=None,
+        end_time=None,
+        location=None,
+        exam_kind=None,
+        date_text=None,
+    )
+
+    def fake_extract(*_args, **_kwargs):
+        return "ocr", [junk], "候选来自本地 OCR，请对照原图核对。", source
+
+    def fail(*_args, **_kwargs):
+        from app.ai.provider import ProviderError
+
+        raise ProviderError("模型返回 400")
+
+    monkeypatch.setattr("app.files.service.extract_document", fake_extract)
+    monkeypatch.setattr("app.files.service.recognize_multimodal", fail)
+    uploaded = client.post(
+        "/api/v1/documents",
+        headers=auth_headers(),
+        data={"engine": "multimodal"},
+        files={"file": ("辅导通知.pdf", _pdf(), "application/pdf")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    body = uploaded.json()
+    assert len(body["candidates"]) == 1
+    assert body["candidates"][0]["title"] == "计算机系统导论学业辅导宣讲"
+    assert body["candidates"][0]["event_date"] == "2026-12-21"
+    assert body["candidates"][0]["start_time"] is None
+    assert "已按原文整理成一条待选" in (body["warning"] or "")
+    assert "秘书已在对话里提问" in (body["warning"] or "")
+
+
+def test_explicit_evening_range_is_not_a_question() -> None:
+    source = "计算机系统导论学业辅导 晚上8到10"
+    content = json.dumps(
+        {"candidates": [{"title": "计算机系统导论学业辅导", "date": None, "start_time": "20:00", "end_time": "22:00", "location": None}]}
+    )
+    drafts = candidates_from_model_text(source, content, "course")
+    assert drafts[0].start_time == "20:00"
+    assert drafts[0].end_time == "22:00"
+    assert drafts[0].time_question is None
+    assert drafts[0].event_date is None
+
+
 def test_model_output_cannot_add_a_date_that_is_not_in_the_source() -> None:
     source = "2026年12月20日 09:00-11:00 高等数学 地点：A301"
     content = json.dumps(
@@ -488,6 +621,101 @@ def test_model_output_cannot_add_a_date_that_is_not_in_the_source() -> None:
     dates = [draft.event_date for draft in drafts]
     assert date(2026, 12, 20) in dates
     assert all(item != date(2099, 1, 1) for item in dates)
+
+
+def test_multimodal_upload_uses_the_secretary_model_when_mode_is_local(client: TestClient, monkeypatch) -> None:
+    saved = client.patch(
+        "/api/v1/settings",
+        headers=auth_headers(),
+        json={"recognition": {"mode": "local", "base_url": "https://example.com/v1", "model": "demo"}},
+    )
+    assert saved.status_code == 200, saved.text
+    keyed = client.put("/api/v1/model-key", headers=auth_headers(), json={"api_key": "sk-test-should-not-leak"})
+    assert keyed.status_code == 200, keyed.text
+    seen: dict[str, str] = {}
+
+    def fake(_source: str, _event_type: str, base_url: str, model: str, key: str) -> list:
+        seen["base_url"] = base_url
+        seen["model"] = model
+        seen["key"] = key
+        return []
+
+    monkeypatch.setattr("app.files.service.recognize_multimodal", fake)
+    response = client.post(
+        "/api/v1/documents",
+        headers=auth_headers(),
+        data={"engine": "multimodal"},
+        files={"file": ("期末考试安排.pdf", _pdf(), "application/pdf")},
+    )
+    assert response.status_code == 200, response.text
+    assert seen == {"base_url": "https://example.com/v1", "model": "demo", "key": "sk-test-should-not-leak"}
+    assert "sk-test-should-not-leak" not in response.text
+
+
+def test_ambiguous_clock_is_asked_in_the_secretary_and_filled_after_the_answer(
+    client: TestClient, monkeypatch
+) -> None:
+    saved = client.patch(
+        "/api/v1/settings",
+        headers=auth_headers(),
+        json={"recognition": {"mode": "local", "base_url": "https://example.com/v1", "model": "demo"}},
+    )
+    assert saved.status_code == 200, saved.text
+    keyed = client.put("/api/v1/model-key", headers=auth_headers(), json={"api_key": "sk-test-should-not-leak"})
+    assert keyed.status_code == 200, keyed.text
+    source = "\n".join(["2026-12-15 19:52", "计算机系统导论学业辅导", "时间好像是下周一", "8到10"])
+
+    content = json.dumps(
+        {
+            "candidates": [
+                {
+                    "title": "计算机系统导论学业辅导",
+                    "date": None,
+                    "start_time": "08:00",
+                    "end_time": "10:00",
+                    "location": None,
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        "app.files.service.recognize_multimodal",
+        lambda _source, event_type, _base_url, _model, _key: candidates_from_model_text(source, content, event_type),
+    )
+    uploaded = client.post(
+        "/api/v1/documents",
+        headers=auth_headers(),
+        data={"engine": "multimodal"},
+        files={"file": ("辅导通知.pdf", _pdf(), "application/pdf")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    body = uploaded.json()
+    assert body["candidates"][0]["event_date"] == "2026-12-21"
+    assert body["candidates"][0]["start_time"] is None
+    assert "秘书已在对话里提问" in (body["warning"] or "")
+    conversations = client.get("/api/v1/conversations", headers=auth_headers())
+    assert conversations.status_code == 200, conversations.text
+    conversation_id = conversations.json()["items"][0]["id"]
+    messages = client.get(f"/api/v1/conversations/{conversation_id}/messages", headers=auth_headers())
+    assert "上午" in messages.text and "晚上" in messages.text
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("ambiguous time should be answered without the model")
+
+    monkeypatch.setattr("app.ai.assistant.chat_completion", fail)
+    reply = client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=auth_headers(),
+        json={"content": "晚上"},
+    )
+    assert reply.status_code == 200, reply.text
+    assert "20:00" in reply.json()["answer"]
+    assert "22:00" in reply.json()["answer"]
+    listed = client.get("/api/v1/documents", headers=auth_headers())
+    candidate = listed.json()["items"][0]["candidates"][0]
+    assert candidate["start_time"] == "20:00"
+    assert candidate["end_time"] == "22:00"
+    assert candidate["event_date"] == "2026-12-21"
 
 
 def test_multimodal_upload_is_rejected_until_it_is_configured(client: TestClient) -> None:

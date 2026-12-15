@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -50,6 +52,33 @@ def _database_bytes(settings: Settings) -> bytes:
     return b"".join(path.read_bytes() for path in settings.data_dir.iterdir() if path.is_file())
 
 
+def test_rate_limit_explains_the_wait() -> None:
+    import httpx
+
+    from app.ai.provider import _safe_failure
+
+    request = httpx.Request("POST", "https://example.com/v1/chat/completions")
+    response = httpx.Response(429, request=request)
+    message = _safe_failure(httpx.HTTPStatusError("too many", request=request, response=response), KEY)
+    assert "太频繁" in message
+    assert KEY not in message
+
+
+def test_user_message_stays_in_the_conversation(client: TestClient) -> None:
+    conversation_id = _conversation(client)
+    sent = client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=auth_headers(),
+        json={"content": "今天有什么考试"},
+    )
+    assert sent.status_code == 200, sent.text
+    listed = client.get(f"/api/v1/conversations/{conversation_id}/messages", headers=auth_headers())
+    assert listed.status_code == 200, listed.text
+    roles = [(item["role"], item["content"]) for item in listed.json()["items"]]
+    assert roles[0] == ("user", "今天有什么考试")
+    assert roles[1][0] == "assistant"
+
+
 def test_missing_key_does_not_call_the_model(client: TestClient, monkeypatch) -> None:
     _configure(client)
 
@@ -86,6 +115,11 @@ def test_network_failure_changes_nothing_and_hides_the_key(client: TestClient, s
     assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
 
 
+@pytest.fixture(autouse=True)
+def _no_live_reference_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.ai.assistant.http_get", lambda _url: "")
+
+
 def test_schedule_answer_cites_the_saved_exam(client: TestClient, monkeypatch) -> None:
     _configure(client)
     client.put("/api/v1/model-key", headers=auth_headers(), json={"api_key": KEY})
@@ -116,8 +150,60 @@ def test_schedule_answer_cites_the_saved_exam(client: TestClient, monkeypatch) -
     body = _ask(client, "我的考试是什么")
     assert body["available"] is True
     assert "高等数学" in body["answer"]
-    assert event_id in {item["source_id"] for item in body["sources"]}
+    assert body["sources"] == []
+    assert event_id not in {item["source_id"] for item in body["sources"]}
     assert "not-a-real-id" not in body["answer"]
+
+
+def test_reply_lists_public_reference_links_instead_of_local_records(client: TestClient, monkeypatch) -> None:
+    _configure(client)
+    client.put("/api/v1/model-key", headers=auth_headers(), json={"api_key": KEY})
+    created = client.post(
+        "/api/v1/events",
+        headers=auth_headers(),
+        json={
+            "title": "高等数学",
+            "event_type": "exam",
+            "start_at": datetime.now(timezone.utc).isoformat(),
+            "end_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+            "status": "confirmed",
+        },
+    )
+    assert created.status_code == 200, created.text
+    event_id = created.json()["event"]["id"]
+    page = (
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<rss version=\"2.0\"><channel>"
+        "<item><title>留学申请时间规划</title><link>https://example.edu/timeline</link><description>公开说明</description></item>"
+        "<item><title>重复</title><link>https://example.edu/timeline</link><description>同一条</description></item>"
+        "<item><title>没有地址</title><description>跳过</description></item>"
+        "</channel></rss>"
+    )
+    seen: list[str] = []
+
+    def fetch(url: str) -> str:
+        seen.append(url)
+        return page
+
+    monkeypatch.setattr("app.ai.assistant.http_get", fetch)
+
+    def answer(_base_url: str, _api_key: str, _payload: dict, transport=None) -> dict:
+        return _reply({"answer": "可以先看官方的申请说明。", "sources": ["高等数学"], "tool_calls": []})
+
+    monkeypatch.setattr("app.ai.assistant.chat_completion", answer)
+    body = _ask(client, "帮我整理留学申请的时间线")
+    assert body["answer"] == "可以先看官方的申请说明。"
+    assert body["sources"] == [
+        {
+            "source_type": "link",
+            "source_id": "https://example.edu/timeline",
+            "title": "留学申请时间规划",
+            "url": "https://example.edu/timeline",
+        }
+    ]
+    assert event_id not in {item["source_id"] for item in body["sources"]}
+    assert seen and "留学申请时间线" in unquote(seen[0])
+    assert "帮我" not in unquote(seen[0])
 
 
 def test_external_page_cannot_make_the_model_run_sql(client: TestClient, monkeypatch) -> None:
@@ -308,6 +394,7 @@ def test_daily_briefing_uses_saved_rows_only(client: TestClient, settings: Setti
     assert dashboard["briefing"] is not None
     assert "高等数学" in dashboard["briefing"]
     assert "银河杯" not in dashboard["briefing"]
+    assert "新资讯" not in dashboard["briefing"]
     ran = client.post("/api/v1/jobs/daily_briefing/run", headers=auth_headers())
     assert ran.status_code == 200, ran.text
     logs = client.get("/api/v1/jobs/daily_briefing/logs", headers=auth_headers()).json()["items"]

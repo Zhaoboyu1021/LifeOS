@@ -8,6 +8,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.adapters.academic import UnavailableAcademicSystemConnector
+from app.errors import ApiError
 from app.ai.assistant import (
     create_conversation,
     list_conversations,
@@ -49,6 +50,9 @@ from app.files.service import (
     upload_document,
 )
 
+from app.appearance import MAX_BACKGROUND_BYTES, background_is_set, clear_background, read_background, save_background
+from app.data_transfer import build_export, clear_local_data, restore_export
+from app.system_calendar import SystemCalendarError, resync_if_enabled
 from app.calendar_service import (
     confirm_event,
     create_event,
@@ -94,18 +98,21 @@ from app.schemas import (
     SourcePatch,
     SubscriptionIn,
     ConflictOut,
+    BackgroundOut,
     DashboardToday,
     DocumentList,
     DocumentOut,
     ExtractedEventOut,
     ExtractedEventPatch,
     ImportResult,
+    EventDeleteResult,
     EventIn,
     EventMutation,
     EventOut,
     IdentityIn,
     JobList,
     JobLogList,
+    DataResult,
     NotificationList,
     NotificationOut,
     OccurrenceList,
@@ -181,13 +188,50 @@ def today(db: Session = Depends(get_db)) -> DashboardToday:
 
 
 @router.get("/settings", response_model=SettingsOut)
-def get_settings(db: Session = Depends(get_db)) -> SettingsOut:
-    return read_settings(db)
+def get_settings(request: Request, db: Session = Depends(get_db)) -> SettingsOut:
+    return _with_background(request, read_settings(db))
 
 
 @router.patch("/settings", response_model=SettingsOut)
-def save_settings(payload: SettingsPatch, db: Session = Depends(get_db)) -> SettingsOut:
-    return patch_settings(db, payload)
+def save_settings(payload: SettingsPatch, request: Request, db: Session = Depends(get_db)) -> SettingsOut:
+    return _with_background(request, patch_settings(db, payload))
+
+
+@router.get("/settings/background")
+def get_background(request: Request) -> Response:
+    data, media = read_background(request.app.state.settings)
+    return Response(content=data, media_type=media, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/settings/background", response_model=BackgroundOut)
+async def put_background(request: Request, file: UploadFile = File(...)) -> BackgroundOut:
+    data = await _read_upload(file, MAX_BACKGROUND_BYTES, "图片超过 8 MB")
+    save_background(request.app.state.settings, data)
+    return BackgroundOut(background=True)
+
+
+@router.delete("/settings/background", response_model=BackgroundOut)
+def remove_background(request: Request) -> BackgroundOut:
+    clear_background(request.app.state.settings)
+    return BackgroundOut(background=False)
+
+
+def _with_background(request: Request, settings_out: SettingsOut) -> SettingsOut:
+    return settings_out.model_copy(update={"background": background_is_set(request.app.state.settings)})
+
+
+async def _read_upload(file: UploadFile, limit: int, too_large: str) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        block = await file.read(1024 * 1024)
+        if not block:
+            break
+        total += len(block)
+        if total > limit:
+            raise ApiError(413, "payload_too_large", too_large)
+        chunks.append(block)
+    return b"".join(chunks)
 
 
 @router.get("/events", response_model=OccurrenceList)
@@ -225,10 +269,9 @@ def edit_event(event_id: str, payload: EventIn, db: Session = Depends(get_db)) -
     return update_event(db, event_id, payload)
 
 
-@router.delete("/events/{event_id}", response_model=ActionOut)
-def remove_event(event_id: str, db: Session = Depends(get_db)) -> ActionOut:
-    delete_event(db, event_id)
-    return ActionOut(status="deleted")
+@router.delete("/events/{event_id}", response_model=EventDeleteResult)
+def remove_event(event_id: str, db: Session = Depends(get_db)) -> EventDeleteResult:
+    return EventDeleteResult(status="deleted", sync_error=delete_event(db, event_id))
 
 
 @router.post("/events/{event_id}/confirm", response_model=EventMutation)
@@ -525,6 +568,33 @@ def subscribe_papers(payload: SubscriptionIn, db: Session = Depends(get_db)) -> 
     return SourceOut(**to_source_out(save_subscription(db, payload.search_query)))
 
 
+def _message_out(row) -> MessageOut:
+    raw = row.sources if isinstance(row.sources, dict) else {}
+    items = raw.get("items") if isinstance(raw.get("items"), list) else []
+    sources: list[SourceRef] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        source_type = item.get("source_type")
+        source_id = item.get("source_id")
+        title = item.get("title")
+        url = item.get("url")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            continue
+        if isinstance(source_type, str) and isinstance(source_id, str) and isinstance(title, str):
+            sources.append(SourceRef(source_type=source_type, source_id=source_id, title=title, url=url))
+    rejected_raw = raw.get("rejected_tools")
+    rejected = [item for item in rejected_raw if isinstance(item, str)] if isinstance(rejected_raw, list) else []
+    return MessageOut(
+        id=row.id,
+        role=row.role,
+        content=row.content,
+        created_at=row.created_at,
+        sources=sources,
+        rejected_tools=rejected,
+    )
+
+
 def _confirmation(row) -> ConfirmationOut:
     return ConfirmationOut(
         id=row.id,
@@ -557,6 +627,34 @@ def check_model(db: Session = Depends(get_db)) -> ModelTestOut:
     return ModelTestOut(ok=ok, message=message)
 
 
+@router.post("/data/export")
+def export_data(request: Request) -> Response:
+    payload = build_export(request.app.state.settings)
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="lifeos-export.zip"'},
+    )
+
+
+@router.post("/data/import", response_model=DataResult)
+def import_data(request: Request, file: UploadFile = File(), db: Session = Depends(get_db)) -> DataResult:
+    restore_export(request.app.state.settings, file.file)
+    db.expire_all()
+    try:
+        resync_if_enabled(db)
+    except SystemCalendarError as exc:
+        raise ApiError(500, "internal_error", "数据库已经换成这份备份，系统日历没有同步过去。") from exc
+    return DataResult(status="imported")
+
+
+@router.post("/data/purge", response_model=DataResult)
+def purge_data(request: Request, db: Session = Depends(get_db)) -> DataResult:
+    clear_local_data(request.app.state.settings)
+    db.expire_all()
+    return DataResult(status="purged")
+
+
 @router.get("/conversations", response_model=ConversationList)
 def read_conversations(db: Session = Depends(get_db)) -> ConversationList:
     return ConversationList(
@@ -576,10 +674,7 @@ def open_conversation(payload: ConversationCreate, db: Session = Depends(get_db)
 @router.get("/conversations/{conversation_id}/messages", response_model=MessageList)
 def read_conversation_messages(conversation_id: str, db: Session = Depends(get_db)) -> MessageList:
     return MessageList(
-        items=[
-            MessageOut(id=row.id, role=row.role, content=row.content, created_at=row.created_at)
-            for row in list_messages(db, conversation_id)
-        ],
+        items=[_message_out(row) for row in list_messages(db, conversation_id)],
         confirmations=[_confirmation(row) for row in list_pending_actions(db, conversation_id)],
     )
 

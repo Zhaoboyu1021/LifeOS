@@ -14,7 +14,8 @@ from app.config import Settings
 from app.ai.secrets import model_key
 from app.errors import ApiError
 from app.files.extract import ExtractError, extract_document
-from app.files.multimodal import recognize_multimodal
+from app.ai.provider import ProviderError
+from app.files.multimodal import recognize_multimodal, summarize_transcript
 from app.files.parse_schedule import CandidateDraft, explicit_date
 from app.models import CalendarEvent, ExtractedEvent, ImportRecord, TodoItem, UploadedDocument, UserProfile, utcnow
 from app.recurrence import RULES, as_utc
@@ -82,8 +83,8 @@ def upload_document(db: Session, settings: Settings, filename: str, data: bytes,
     event_type = "exam" if "考试" in original else "course"
     settings_row = read_settings(db)
     if engine == "multimodal":
-        if settings_row.recognition.mode != "multimodal" or not settings_row.recognition.base_url or not settings_row.recognition.model:
-            raise ApiError(422, "validation_error", "多模态识别还没有配置地址和模型")
+        if not settings_row.recognition.base_url or not settings_row.recognition.model:
+            raise ApiError(422, "validation_error", "多模态识别用的是秘书的模型地址和名称，这两项还没保存")
         if not model_key():
             raise ApiError(422, "validation_error", "多模态识别需要密钥，密钥不会写入数据库")
 
@@ -124,35 +125,69 @@ def upload_document(db: Session, settings: Settings, filename: str, data: bytes,
     db.add(record)
     db.flush()
     try:
-        extractor, drafts, warning = extract_document(data, suffix, event_type, settings.data_dir / "cache", path.parent)
-        source_text = _source_text(drafts)
+        extractor, drafts, warning, transcript = extract_document(
+            data, suffix, event_type, settings.data_dir / "cache", path.parent
+        )
+        source_text = transcript.strip() or _source_text(drafts) or _fallback_text(data, suffix)
         if engine == "multimodal":
+            model_note = None
             try:
                 model_drafts = recognize_multimodal(
-                    source_text or _fallback_text(data, suffix),
+                    source_text,
                     event_type,
                     settings_row.recognition.base_url or "",
                     settings_row.recognition.model or "",
                     model_key() or "",
                 )
+            except ProviderError as exc:
+                model_drafts = []
+                model_note = str(exc)
             except Exception:
                 model_drafts = []
+                model_note = "模型没有返回可解析的内容"
+            summary = summarize_transcript(source_text, event_type) if source_text and not model_drafts else []
             if model_drafts:
                 drafts = model_drafts
                 extractor = "multimodal"
+            elif summary and not any(draft.event_date for draft in drafts):
+                drafts = summary
+                extractor = "text"
+                warning = "已按原文整理成一条待选。"
             elif warning:
                 warning = f"{warning} 多模态没有返回可用结果，保留本地识别。"
             else:
                 warning = "多模态没有返回可用结果，保留本地识别。"
-        if warning:
-            document.warning = warning if document.warning is None else f"{document.warning} {warning}"
+            if model_note and not model_drafts and extractor != "text":
+                warning = f"{warning} {model_note}" if warning else model_note
         document.extractor = extractor
         if not drafts:
             document.status = "failed"
             document.error_message = "没有识别出考试安排，可以直接修改或换一份更清晰的文件。"
+        questions: list[dict[str, str | int]] = []
         for draft in drafts:
             duplicate_of = _duplicate_event(db, draft)
-            db.add(_candidate(document.id, record.id, draft, duplicate_of))
+            row = _candidate(document.id, record.id, draft, duplicate_of)
+            db.add(row)
+            if draft.time_question and draft.ambiguous_clock is not None:
+                start_hour, start_minute, end_hour, end_minute = draft.ambiguous_clock
+                questions.append(
+                    {
+                        "candidate_id": row.id,
+                        "question": draft.time_question,
+                        "start_hour": start_hour,
+                        "start_minute": start_minute,
+                        "end_hour": end_hour,
+                        "end_minute": end_minute,
+                    }
+                )
+        if questions:
+            from app.ai.assistant import ask_time_questions
+
+            ask_time_questions(db, questions)
+            asked = "时间没有写上午还是晚上，秘书已在对话里提问。"
+            warning = f"{warning} {asked}" if warning else asked
+        if warning:
+            document.warning = warning if document.warning is None else f"{document.warning} {warning}"
     except ExtractError as exc:
         document.status = "failed"
         document.error_message = str(exc)

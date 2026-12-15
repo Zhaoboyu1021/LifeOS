@@ -76,6 +76,9 @@ export type AppSettings = {
   theme: 'light' | 'dark' | 'system'
   window_close: 'tray' | 'quit'
   open_at_login: boolean
+  system_calendar: boolean
+  system_calendar_error: string | null
+  background: boolean
   recognition: RecognitionSettings
 }
 
@@ -253,6 +256,7 @@ export type ScheduleConflict = {
 export type EventMutation = {
   event: CalendarEventRecord
   conflicts: ScheduleConflict[]
+  sync_error: string | null
 }
 
 export type TodoDetail = {
@@ -287,6 +291,7 @@ export type SourceRef = {
   source_type: string
   source_id: string
   title: string
+  url?: string | null
 }
 
 export type Confirmation = {
@@ -294,6 +299,14 @@ export type Confirmation = {
   action_type: 'propose_todo' | 'propose_event' | 'set_feedback'
   payload: Record<string, unknown>
   status: 'pending' | 'confirmed' | 'rejected' | 'expired'
+}
+
+export type ConversationMessage = {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  sources: SourceRef[]
+  rejected_tools: string[]
 }
 
 export type AssistantReply = {

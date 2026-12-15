@@ -11,15 +11,95 @@ function renderWithQuery(node: ReactNode) {
   return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>)
 }
 
+function secretaryFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const url = String(input)
+  if (url.endsWith('/api/v1/model/status')) {
+    return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+  }
+  if (url.endsWith('/api/v1/conversations') && init?.method !== 'POST') {
+    return new Response(JSON.stringify({ items: [] }), { status: 200 })
+  }
+  return new Response(JSON.stringify({ items: [], confirmations: [] }), { status: 200 })
+}
+
 describe('秘书', () => {
   it('没有配置模型时说明秘书不可用，并提示可以问什么', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })),
-    )
+    vi.stubGlobal('fetch', vi.fn(secretaryFetch))
     renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
     expect(await screen.findByText('可以问今天的考试、竞赛和待办。')).toBeTruthy()
     expect(await screen.findByText('模型还没有配置，秘书不能生成回答。日历、待办和资讯仍可在对应页面使用。')).toBeTruthy()
+    expect(await screen.findByText('还没有对话。')).toBeTruthy()
+  })
+
+  it('会显示已经发出的话和秘书的回答', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/v1/model/status')) {
+          return new Response(
+            JSON.stringify({ configured: true, base_url: 'https://example.com/v1', model: 'glm-4-flash-250414', key_saved: true }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/api/v1/conversations') && init?.method !== 'POST') {
+          return new Response(
+            JSON.stringify({
+              items: [{ id: 'c1', title: '今天的考试', created_at: '2026-12-14T00:00:00Z', updated_at: '2026-12-14T00:00:00Z' }],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as { content: string }
+          return new Response(
+            JSON.stringify({
+              conversation_id: 'c1',
+              message_id: 'a2',
+              answer: '今天没有已确认的考试。',
+              sources: [],
+              confirmations: [],
+              rejected_tools: [],
+              available: true,
+              echo: body.content,
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                { id: 'u1', role: 'user', content: '今天有什么考试', sources: [], rejected_tools: [] },
+                {
+                  id: 'a1',
+                  role: 'assistant',
+                  content: '这个模型现在请求太频繁。稍后再问，或在设置里换成别的模型 没有修改任何数据。',
+                  sources: [{ source_type: 'link', source_id: 'https://example.edu/timeline', title: '留学申请时间规划', url: 'https://example.edu/timeline' }],
+                  rejected_tools: [],
+                },
+              ],
+              confirmations: [],
+            }),
+            { status: 200 },
+          )
+        }
+        return secretaryFetch(input, init)
+      }),
+    )
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    expect(await screen.findByText('今天有什么考试')).toBeTruthy()
+    expect(screen.getByText('我')).toBeTruthy()
+    expect(screen.getByTitle('我')).toBeTruthy()
+    expect(screen.getByTitle('秘书')).toBeTruthy()
+    expect(screen.getByText(/请求太频繁/)).toBeTruthy()
+    expect(screen.getByText('参考链接')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '留学申请时间规划' }).getAttribute('href')).toBe('https://example.edu/timeline')
+    expect(screen.queryByText(/来源：/)).toBeNull()
+    fireEvent.change(screen.getByRole('textbox', { name: '问秘书' }), { target: { value: '明天呢' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(await screen.findByText('明天呢')).toBeTruthy()
+    expect(await screen.findByText('今天没有已确认的考试。')).toBeTruthy()
   })
 
   it('连接失败时只显示错误，不显示密钥', async () => {
@@ -40,12 +120,19 @@ describe('秘书', () => {
         windowClose="tray"
         openAtLogin={false}
         loginState={null}
+        systemCalendar={false}
+        systemCalendarError={null}
         recognition={{ mode: 'local', base_url: null, model: null }}
         pending={false}
         error={null}
         onTheme={() => undefined}
         onWindowClose={() => undefined}
         onOpenAtLogin={() => undefined}
+        onSystemCalendar={() => undefined}
+        background={false}
+        backgroundUrl={null}
+        onBackgroundFile={() => undefined}
+        onClearBackground={() => undefined}
         onRecognition={() => undefined}
       />,
     )
@@ -82,12 +169,19 @@ describe('秘书', () => {
         windowClose="tray"
         openAtLogin={false}
         loginState={null}
+        systemCalendar={false}
+        systemCalendarError={null}
         recognition={{ mode: 'local', base_url: null, model: null }}
         pending={false}
         error={null}
         onTheme={() => undefined}
         onWindowClose={() => undefined}
         onOpenAtLogin={() => undefined}
+        onSystemCalendar={() => undefined}
+        background={false}
+        backgroundUrl={null}
+        onBackgroundFile={() => undefined}
+        onClearBackground={() => undefined}
         onRecognition={() => undefined}
       />,
     )

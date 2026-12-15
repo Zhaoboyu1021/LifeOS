@@ -104,6 +104,7 @@ export function CalendarPage({ session }: { session: LifeOsSession }) {
   const [draft, setDraft] = useState<EventDraft | null>(null)
   const [conflicts, setConflicts] = useState<ScheduleConflict[]>([])
   const [formError, setFormError] = useState<string | null>(null)
+  const [syncError, setSyncError] = useState<string | null>(null)
 
   const eventsQuery = useQuery({
     queryKey: ['events', range?.start, range?.end, keyword],
@@ -138,6 +139,7 @@ export function CalendarPage({ session }: { session: LifeOsSession }) {
     },
     onSuccess: (result) => {
       setConflicts(result.conflicts)
+      setSyncError(result.sync_error)
       setFormError(null)
       setEditingId(null)
       setDraft(null)
@@ -147,7 +149,8 @@ export function CalendarPage({ session }: { session: LifeOsSession }) {
   })
   const deleteMutation = useMutation({
     mutationFn: () => deleteEvent(session, editingId ?? ''),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      setSyncError(result.sync_error)
       setEditingId(null)
       setDraft(null)
       setConflicts([])
@@ -159,6 +162,7 @@ export function CalendarPage({ session }: { session: LifeOsSession }) {
     mutationFn: (eventId: string) => confirmEvent(session, eventId),
     onSuccess: (result) => {
       setConflicts(result.conflicts)
+      setSyncError(result.sync_error)
       refresh()
     },
   })
@@ -201,6 +205,7 @@ export function CalendarPage({ session }: { session: LifeOsSession }) {
         <Button onClick={() => openCreate(new Date())}>新建日程</Button>
         {eventsQuery.isFetching ? <span className="text-[12px] text-muted-foreground">正在读取</span> : null}
       </div>
+      {syncError ? <p className="px-5 pb-1 text-[13px] text-destructive">{syncError}</p> : null}
       {eventsQuery.isError ? (
         <ErrorBlock
           message={eventsQuery.error instanceof ApiError ? eventsQuery.error.message : '日程读取失败'}

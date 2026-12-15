@@ -12,8 +12,10 @@ from app.adapters.feed import (
     FeedError,
     RawItem,
     article_body,
+    article_pdf_links,
     contest_details,
     explicit_dates,
+    internship_listing_unreadable,
     parse_feed,
     parse_html_listing,
     parse_internship_listing,
@@ -22,12 +24,14 @@ from app.adapters.http_source import (
     FetchError,
     arxiv_query_url,
     http_get,
+    http_get_bytes,
     internship_listing_url,
     require_public_http,
     web_search_url,
 )
 from app.calendar_service import create_event, to_event_out
 from app.errors import ApiError
+from app.files.extract import pdf_plain_text
 from app.models import (
     CalendarEvent,
     Competition,
@@ -173,10 +177,14 @@ def delete_information_item(db: Session, item_id: str) -> None:
 
 def refresh_source(db: Session, source_id: str, getter=None) -> tuple[InformationSource, int, int]:
     source = _source(db, source_id)
+    _retarget_saved_search(db, source)
     fetch = getter or http_get
     try:
         payload = fetch(_request_url(source))
         items = _parse(source, payload)
+        config = source.config if isinstance(source.config, dict) else {}
+        if _uses_internship_listing(config) and internship_listing_unreadable(payload, items):
+            raise FeedError("这次没有从页面里读出岗位，已保留原来的条目")
         items, note = _select_web_items(source, items)
         if source.category == "competition" and source.source_type == "web":
             items = _read_contest_pages(items, fetch)
@@ -188,7 +196,8 @@ def refresh_source(db: Session, source_id: str, getter=None) -> tuple[Informatio
         db.refresh(source)
         return source, 0, 0
     if _web_query(source) and not items and note:
-        _drop_replaced_results(db, source, [])
+        if _drop_replaced_results(db, source, []):
+            note = "公开页面里没有新的岗位。你标记过的还留着。"
         _remember_filter_note(source, note)
         source.last_status = "ok"
         source.last_error = None
@@ -441,6 +450,8 @@ def _request_url(source: InformationSource) -> str:
     if _uses_internship_listing(config):
         return internship_listing_url(str(config.get("major") or ""), str(config.get("role") or ""))
     if str(config.get("web_query") or "").strip():
+        if config.get("kind") == "web":
+            return web_search_url(str(config.get("web_query") or ""))
         term = str(config.get("term") or "")
         major = str(config.get("major") or "")
         role = str(config.get("role") or "")
@@ -535,6 +546,51 @@ def _apply(db: Session, source: InformationSource, items: list[RawItem]) -> tupl
     return inserted, updated
 
 
+def _contest_fields_filled(item: RawItem) -> bool:
+    return all(
+        (
+            item.organizer,
+            item.location,
+            item.event_start,
+            item.event_end,
+            item.registration_deadline,
+            item.summary,
+        )
+    )
+
+
+def _apply_contest_details(item: RawItem, details: dict[str, object], overwrite: bool) -> None:
+    item.detail_read = True
+
+    def take_text(current: str | None, key: str) -> str | None:
+        incoming = _text_detail(details.get(key))
+        if overwrite:
+            return incoming
+        return current or incoming
+
+    def take_time(current: datetime | None, key: str) -> datetime | None:
+        incoming = _time_detail(details.get(key))
+        if overwrite:
+            return incoming
+        return current or incoming
+
+    item.organizer = take_text(item.organizer, "organizer")
+    item.location = take_text(item.location, "location")
+    item.event_end = take_time(item.event_end, "event_end")
+    event_start = take_time(item.event_start, "event_start")
+    deadline = take_time(item.registration_deadline, "registration_deadline")
+    if event_start is not None:
+        item.event_start = event_start
+    if deadline is not None:
+        item.registration_deadline = deadline
+    summary = take_text(item.summary, "summary")
+    if summary:
+        item.summary = summary
+    published = _time_detail(details.get("published_at"))
+    if published is not None and item.published_at is None:
+        item.published_at = published
+
+
 def _read_contest_pages(items: list[RawItem], fetch) -> list[RawItem]:
     updated: list[RawItem] = []
     for index, item in enumerate(items):
@@ -547,22 +603,17 @@ def _read_contest_pages(items: list[RawItem], fetch) -> list[RawItem]:
             updated.append(item)
             continue
         details = contest_details(article_body(payload, item.title))
-        item.detail_read = True
-        item.organizer = _text_detail(details.get("organizer"))
-        item.location = _text_detail(details.get("location"))
-        item.event_end = _time_detail(details.get("event_end"))
-        event_start = _time_detail(details.get("event_start"))
-        deadline = _time_detail(details.get("registration_deadline"))
-        if event_start is not None:
-            item.event_start = event_start
-        if deadline is not None:
-            item.registration_deadline = deadline
-        summary = _text_detail(details.get("summary"))
-        if summary:
-            item.summary = summary
-        published = _time_detail(details.get("published_at"))
-        if published is not None and item.published_at is None:
-            item.published_at = published
+        _apply_contest_details(item, details, overwrite=True)
+        for pdf_url in article_pdf_links(payload, item.title, item.canonical_url):
+            if _contest_fields_filled(item):
+                break
+            try:
+                pdf_text = pdf_plain_text(http_get_bytes(pdf_url))
+            except FetchError:
+                continue
+            if not pdf_text:
+                continue
+            _apply_contest_details(item, contest_details(pdf_text), overwrite=False)
         updated.append(item)
     return updated
 
@@ -725,7 +776,90 @@ def search_information(
         return _search_jobs(db, term, major, role)
     if not term:
         raise ApiError(422, "validation_error", "请填写要搜索的词")
+    if _is_research_search(term):
+        return _search_papers(db, term)
+    return _search_web(db, term)
+
+
+def _is_research_search(term: str) -> bool:
+    return "科研" in term
+
+
+def _search_term(source: InformationSource) -> str:
+    config = source.config if isinstance(source.config, dict) else {}
+    saved = str(config.get("term") or "").strip()
+    if saved:
+        return saved
+    if source.name.startswith("搜索："):
+        return source.name.removeprefix("搜索：").strip()
+    return ""
+
+
+def _retarget_saved_search(db: Session, source: InformationSource) -> None:
+    if not source.name.startswith("搜索：") or source.name == JOB_SOURCE_NAME:
+        return
+    term = _search_term(source)
+    if not term or _is_research_search(term) or "实习" in term:
+        return
+    config = source.config if isinstance(source.config, dict) else {}
+    if config.get("kind") == "web" and source.source_type == "rss" and source.endpoint == WEB_SEARCH_ENDPOINT:
+        return
+    source.source_type = "rss"
+    source.endpoint = WEB_SEARCH_ENDPOINT
+    source.category = _web_category(term)
+    source.config = _keep_exclusions(source, {"kind": "web", "web_query": term, "term": term})
+    source.enabled = True
+    db.commit()
+
+
+def _web_category(term: str) -> str:
+    _query, category = _search_target(term)
+    if any(word in term for word in ("竞赛", "比赛")):
+        return "competition"
+    if category == "research":
+        return "custom"
+    return category
+
+
+def _search_web(
+    db: Session, term: str
+) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
+    name = f"搜索：{term}"[:120]
+    category = _web_category(term)
+    source = db.scalar(select(InformationSource).where(InformationSource.name == name))
+    config = _keep_exclusions(source, {"kind": "web", "web_query": term, "term": term})
+    if source is None:
+        source = create_source(
+            db,
+            SourceIn(
+                name=name,
+                source_type="rss",
+                endpoint=WEB_SEARCH_ENDPOINT,
+                config=config,
+                credibility="unknown",
+                enabled=True,
+                fetch_interval_minutes=360,
+                category=category,  # type: ignore[arg-type]
+            ),
+        )
+    else:
+        source.source_type = "rss"
+        source.endpoint = WEB_SEARCH_ENDPOINT
+        source.category = category
+        source.config = config
+        source.enabled = True
+        db.commit()
+    refreshed, inserted, _updated = refresh_source(db, source.id)
+    rows = list_information(db, category=None, query=term, include_hidden=False)
+    return category, refreshed.last_error, None, inserted, rows
+
+
+def _search_papers(
+    db: Session, term: str
+) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
     arxiv_query, category = _search_target(term)
+    if category != "research":
+        category = "research"
     name = f"搜索：{term}"[:120]
     source = db.scalar(select(InformationSource).where(InformationSource.name == name))
     config = _keep_exclusions(source, {"search_query": arxiv_query, "max_results": 10, "term": term})
@@ -740,12 +874,14 @@ def search_information(
                 credibility="high",
                 enabled=True,
                 fetch_interval_minutes=360,
-                category=category,  # type: ignore[arg-type]
+                category="research",
             ),
         )
     else:
+        source.source_type = "arxiv"
+        source.endpoint = "https://export.arxiv.org/api/query"
         source.config = config
-        source.category = category
+        source.category = "research"
         source.enabled = True
         db.commit()
     refreshed, inserted, _updated = refresh_source(db, source.id)
@@ -867,6 +1003,8 @@ def _select_web_items(source: InformationSource, items: list[RawItem]) -> tuple[
         return [], "这个专业和岗位暂时没有公开的实习岗位。"
     if not _web_query(source):
         return items, None
+    if config.get("kind") == "web":
+        return items, None
     jobs = [item for item in items if _is_job_page(item)]
     if not jobs:
         if items:
@@ -886,14 +1024,23 @@ def _select_web_items(source: InformationSource, items: list[RawItem]) -> tuple[
     return jobs, "这些页面没有写上这个专业或岗位，只留下了实习或招聘信息。"
 
 
-def _drop_replaced_results(db: Session, source: InformationSource, items: list[RawItem]) -> None:
+MARKED_FEEDBACK = frozenset({"favorite", "interested", "registered", "not_interested"})
+
+
+def _drop_replaced_results(db: Session, source: InformationSource, items: list[RawItem]) -> int:
     if not _web_query(source):
-        return
+        return 0
     keep = {item.external_id[:300] for item in items if item.external_id and item.title}
+    kept = 0
     rows = db.scalars(select(InformationItem).where(InformationItem.source_id == source.id)).all()
     for row in rows:
-        if row.external_id not in keep:
-            db.delete(row)
+        if row.external_id in keep:
+            continue
+        if row.feedback in MARKED_FEEDBACK:
+            kept += 1
+            continue
+        db.delete(row)
+    return kept
 
 
 def _remember_filter_note(source: InformationSource, note: str | None) -> None:

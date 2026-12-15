@@ -1,9 +1,10 @@
 from pathlib import Path
 from urllib.parse import unquote
 
+import pymupdf
 from fastapi.testclient import TestClient
 
-from app.adapters.feed import explicit_dates
+from app.adapters.feed import article_pdf_links, explicit_dates, parse_internship_listing
 from app.adapters.http_source import FetchError
 from tests.conftest import auth_headers
 
@@ -321,6 +322,257 @@ def test_searching_internship_uses_the_web_and_filters_major_and_role(client: Te
     assert job["source_type"] == "web"
     assert job["endpoint"].startswith("https://www.shixiseng.com/interns?")
     assert job["category"] == "internship"
+
+
+def test_search_uses_the_web_unless_the_query_mentions_research(client: TestClient, monkeypatch) -> None:
+    seen: list[str] = []
+
+    def getter(url: str) -> str:
+        seen.append(url)
+        if "arxiv.org" in url:
+            return _fixture("arxiv-api.xml")
+        return (
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+            "<rss version=\"2.0\"><channel><item>"
+            "<title>2026数学建模竞赛通知</title>"
+            "<link>https://example.com/mcm</link>"
+            "<description>公开网页上的竞赛通知。</description>"
+            "</item></channel></rss>"
+        )
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    original = _source(client)
+    _source(
+        client,
+        name="搜索：竞赛",
+        category="custom",
+        config={"search_query": "all:竞赛", "term": "竞赛", "max_results": 10},
+    )
+    contest = client.post("/api/v1/information/search", headers=auth_headers(), json={"q": "竞赛"})
+    assert contest.status_code == 200, contest.text
+    assert contest.json()["category"] == "competition"
+    assert {item["title"] for item in contest.json()["items"]} == {"2026数学建模竞赛通知"}
+    assert seen and all("arxiv.org" not in url for url in seen)
+    assert "竞赛" in unquote(seen[0])
+    assert seen[0].startswith("https://cn.bing.com/search?")
+    modeling = client.post(
+        "/api/v1/information/search",
+        headers=auth_headers(),
+        json={"q": "美国大学生数学建模比赛"},
+    )
+    assert modeling.status_code == 200, modeling.text
+    assert modeling.json()["category"] == "competition"
+    assert any("美国大学生数学建模比赛" in unquote(url) and url.startswith("https://cn.bing.com/search?") for url in seen)
+    sources = client.get("/api/v1/sources", headers=auth_headers()).json()["items"]
+    kept = next(item for item in sources if item["id"] == original["id"])
+    assert kept["source_type"] == "arxiv"
+    assert kept["config"]["search_query"] == "cat:cs.AI"
+    web = next(item for item in sources if item["name"] == "搜索：竞赛")
+    assert web["source_type"] == "rss"
+    assert web["endpoint"] == "https://cn.bing.com/search"
+    assert web["category"] == "competition"
+    seen.clear()
+    research = client.post("/api/v1/information/search", headers=auth_headers(), json={"q": "科研前沿"})
+    assert research.status_code == 200, research.text
+    assert research.json()["category"] == "research"
+    assert any("export.arxiv.org/api/query" in url for url in seen)
+    papers = client.get("/api/v1/papers", headers=auth_headers()).json()["items"]
+    assert {item["arxiv_id"] for item in papers} == REAL_PAPERS
+    paper_source = next(
+        item for item in client.get("/api/v1/sources", headers=auth_headers()).json()["items"] if item["name"] == "搜索：科研前沿"
+    )
+    assert paper_source["source_type"] == "arxiv"
+
+
+def test_internship_link_text_is_a_job_title() -> None:
+    items = parse_internship_listing(
+        '<a href="https://www.shixiseng.com/intern/inn_algo">算法实习</a>',
+        "https://www.shixiseng.com/interns?keyword=算法",
+    )
+    assert [item.title for item in items] == ["算法实习"]
+
+
+def test_unreadable_internship_page_keeps_the_previous_jobs(client: TestClient, monkeypatch) -> None:
+    def getter(url: str) -> str:
+        plain = unquote(url)
+        if "产品" in plain:
+            return '<html><a href="https://www.shixiseng.com/intern/inn_hidden"></a></html>'
+        return _fixture("intern-algorithm.html")
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    first = client.post(
+        "/api/v1/information/search",
+        headers=auth_headers(),
+        json={"q": "实习", "major": "计算机", "role": "算法"},
+    )
+    assert first.status_code == 200, first.text
+    broken = client.post(
+        "/api/v1/information/search",
+        headers=auth_headers(),
+        json={"q": "实习", "major": "计算机", "role": "产品"},
+    )
+    assert broken.status_code == 200, broken.text
+    assert broken.json()["error"] == "这次没有从页面里读出岗位，已保留原来的条目"
+    titles = [
+        item["title"]
+        for item in client.get("/api/v1/information", headers=auth_headers(), params={"category": "internship"}).json()["items"]
+    ]
+    assert set(titles) == {"算法实习", "数字媒体实习"}
+
+
+def test_marked_jobs_stay_when_the_listing_changes(client: TestClient, monkeypatch) -> None:
+    def getter(url: str) -> str:
+        plain = unquote(url)
+        if "量子" in plain:
+            return _fixture("intern-empty.html")
+        if "产品" in plain:
+            return _fixture("intern-product.html")
+        return _fixture("intern-algorithm.html")
+
+    monkeypatch.setattr("app.information.http_get", getter)
+
+    def search(role: str, major: str = "计算机") -> dict:
+        response = client.post(
+            "/api/v1/information/search",
+            headers=auth_headers(),
+            json={"q": "实习", "major": major, "role": role},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def titles() -> set[str]:
+        listed = client.get("/api/v1/information", headers=auth_headers(), params={"category": "internship"})
+        assert listed.status_code == 200, listed.text
+        return {item["title"] for item in listed.json()["items"]}
+
+    def mark(title: str, action: str) -> None:
+        listed = client.get("/api/v1/information", headers=auth_headers(), params={"category": "internship", "include_hidden": True})
+        item_id = next(item["id"] for item in listed.json()["items"] if item["title"] == title)
+        response = client.post(
+            f"/api/v1/information/{item_id}/feedback",
+            headers=auth_headers(),
+            json={"action": action},
+        )
+        assert response.status_code == 200, response.text
+
+    first = search("算法")
+    assert {item["title"] for item in first["items"]} == {"算法实习", "数字媒体实习"}
+    mark("算法实习", "favorite")
+    mark("数字媒体实习", "not_interested")
+    search("产品")
+    mark("产品实习", "registered")
+    assert titles() == {"算法实习", "产品实习"}
+    emptied = search("量子", "计算物理")
+    assert emptied["note"] == "公开页面里没有新的岗位。你标记过的还留着。"
+    assert titles() == {"算法实习", "产品实习"}
+    search("算法")
+    assert titles() == {"算法实习", "产品实习"}
+    mark("算法实习", "clear")
+    search("产品")
+    assert titles() == {"产品实习"}
+
+
+def _notice_pdf(text: str) -> bytes:
+    document = pymupdf.open()
+    try:
+        page = document.new_page()
+        page.insert_text((72, 72), text, fontname="china-s", fontsize=12)
+        return document.tobytes()
+    finally:
+        document.close()
+
+
+def test_contest_pdf_fills_only_text_that_states_the_fields(client: TestClient, monkeypatch) -> None:
+    notice = """
+    <html><body>
+    <h1>2026年赛题讲评会补充通知</h1>
+    <p>具体安排见附件。</p>
+    <p><a href="https://contest.example.edu/files/notice.pdf">通知全文</a></p>
+    <p>前一篇: 其他通知</p>
+    <p><a href="https://contest.example.edu/files/footer.pdf">页脚文件</a></p>
+    <p>主办：页脚单位</p>
+    </body></html>
+    """
+    fetched: list[str] = []
+
+    def pages(url: str) -> str:
+        if url.endswith("/"):
+            return '<html><body><a href="/notice">2026年赛题讲评会补充通知</a></body></html>'
+        return notice
+
+    def pdfs(url: str) -> bytes:
+        fetched.append(url)
+        if url.endswith("footer.pdf"):
+            return _notice_pdf("主办：页脚单位")
+        return _notice_pdf("主办：中国工业与应用数学学会\n会议将于2026年11月20-22日在青岛市举行。\n报到地点：青岛香格里拉大酒店一楼大堂")
+
+    monkeypatch.setattr("app.information.http_get", pages)
+    monkeypatch.setattr("app.information.http_get_bytes", pdfs)
+    source = _source(
+        client,
+        name="示例竞赛",
+        source_type="web",
+        endpoint="https://contest.example.edu/",
+        credibility="high",
+        category="competition",
+    )
+    fetched_response = client.post(f"/api/v1/sources/{source['id']}/fetch", headers=auth_headers())
+    assert fetched_response.status_code == 200, fetched_response.text
+    assert fetched == ["https://contest.example.edu/files/notice.pdf"]
+    contest = client.get("/api/v1/competitions", headers=auth_headers()).json()["items"][0]
+    assert contest["organizer"] == "中国工业与应用数学学会"
+    assert contest["location"] == "青岛香格里拉大酒店一楼大堂"
+    assert contest["event_start"][:10] == "2026-11-20"
+    assert contest["event_end"][:10] == "2026-11-22"
+    assert contest["registration_deadline"] is None
+    assert "页脚单位" not in (contest["summary"] or "")
+    assert "页脚单位" not in (contest["organizer"] or "")
+
+
+def test_contest_pdf_without_a_year_does_not_set_a_deadline(client: TestClient, monkeypatch) -> None:
+    notice = """
+    <html><body>
+    <h1>2026年注册时间说明</h1>
+    <p>详见附件。</p>
+    <p><a href="https://contest.example.edu/files/when.pdf">附件</a></p>
+    </body></html>
+    """
+
+    def pages(url: str) -> str:
+        if url.endswith("/"):
+            return '<html><body><a href="/when">2026年注册时间说明</a></body></html>'
+        return notice
+
+    monkeypatch.setattr("app.information.http_get", pages)
+    monkeypatch.setattr(
+        "app.information.http_get_bytes",
+        lambda url: _notice_pdf("11月17日停止注册。"),
+    )
+    source = _source(
+        client,
+        name="示例竞赛",
+        source_type="web",
+        endpoint="https://contest.example.edu/",
+        credibility="high",
+        category="competition",
+    )
+    client.post(f"/api/v1/sources/{source['id']}/fetch", headers=auth_headers())
+    contest = client.get("/api/v1/competitions", headers=auth_headers()).json()["items"][0]
+    assert contest["registration_deadline"] is None
+    assert contest["event_start"] is None
+    assert "registration_deadline" in contest["field_status"]
+
+
+def test_footer_pdf_is_not_a_notice_attachment() -> None:
+    html = """
+    <h1>2026年赛题讲评会补充通知</h1>
+    <p><a href="/files/notice.pdf">通知全文</a></p>
+    <p>前一篇</p>
+    <p><a href="/files/footer.pdf">页脚</a></p>
+    """
+    assert article_pdf_links(html, "2026年赛题讲评会补充通知", "https://contest.example.edu/notice") == [
+        "https://contest.example.edu/files/notice.pdf"
+    ]
 
 
 def test_internship_search_drops_pages_that_are_not_jobs(client: TestClient, monkeypatch) -> None:

@@ -1,0 +1,213 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { SettingsPage } from '@/pages/SettingsPage'
+
+function renderSettings(fetchMock: ReturnType<typeof vi.fn>) {
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <SettingsPage
+        session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+        theme="system"
+        windowClose="tray"
+        openAtLogin={false}
+        loginState={null}
+        systemCalendar={false}
+        systemCalendarError={null}
+        recognition={{ mode: 'local', base_url: null, model: null }}
+        pending={false}
+        error={null}
+        onTheme={() => undefined}
+        onWindowClose={() => undefined}
+        onOpenAtLogin={() => undefined}
+        onSystemCalendar={() => undefined}
+        background={false}
+        backgroundUrl={null}
+        onBackgroundFile={() => undefined}
+        onClearBackground={() => undefined}
+        onRecognition={() => undefined}
+      />
+    </QueryClientProvider>,
+  )
+}
+
+const savedProfile = {
+  id: 'profile-1',
+  identity_type: 'student',
+  nickname: '小林',
+  school: '一所大学',
+  major: '计算机',
+  grade_level: '大三',
+  education_stage: '本科',
+  internship_direction: '算法',
+  further_study_goal: '',
+  push_preferences: { categories: ['竞赛'] },
+  reminder_preferences: { time: '08:00' },
+  onboarding_completed: true,
+  interests: [{ id: 'tag-1', kind: 'domain', value: '人工智能', origin: 'explicit', active: true }],
+}
+
+describe('设置页数据', () => {
+  it('系统日历开关交给设置保存', () => {
+    const onSystemCalendar = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPage
+          session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+          theme="system"
+          windowClose="tray"
+          openAtLogin={false}
+          loginState={null}
+          systemCalendar={false}
+          systemCalendarError={null}
+          recognition={{ mode: 'local', base_url: null, model: null }}
+          pending={false}
+          error={null}
+          onTheme={() => undefined}
+          onWindowClose={() => undefined}
+          onOpenAtLogin={() => undefined}
+          onSystemCalendar={onSystemCalendar}
+          background={false}
+          backgroundUrl={null}
+          onBackgroundFile={() => undefined}
+          onClearBackground={() => undefined}
+          onRecognition={() => undefined}
+        />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: '把已确认的日程同步到系统日历' }))
+    expect(onSystemCalendar).toHaveBeenCalledWith(true)
+  })
+
+  it('确认后才清除本地数据', async () => {
+    const calls: string[] = []
+    renderSettings(
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push(`${init?.method ?? 'GET'} ${url}`)
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        if (String(url).endsWith('/model/status')) {
+          return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ status: 'purged' }), { status: 200 })
+      }),
+    )
+    expect(await screen.findByRole('button', { name: '清除本地数据' })).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: '清除本地数据' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '清除本地数据' }))
+    expect(screen.getByRole('dialog', { name: '清除本地数据' })).toBeTruthy()
+    expect(calls.some((call) => call.startsWith('POST'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '确认清除' }))
+    expect(await screen.findByText('本机数据已清除。主题和模型地址还在，密钥没有被删。')).toBeTruthy()
+    expect(calls.some((call) => call.includes('/api/v1/data/purge'))).toBe(true)
+  })
+
+  it('导出备份会请求压缩包', async () => {
+    const calls: string[] = []
+    renderSettings(
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push(`${init?.method ?? 'GET'} ${url}`)
+        if (String(url).includes('/data/export')) return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '导出备份' }))
+    expect(await screen.findByText('备份已开始下载。里面是数据库和上传的文件，没有密钥。')).toBeTruthy()
+    expect(calls.some((call) => call.includes('/api/v1/data/export'))).toBe(true)
+  })
+
+  it('保存昵称后首页问候会用这个名字', async () => {
+    const calls: { method: string; url: string; body: string | null }[] = []
+    renderSettings(
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = typeof init?.body === 'string' ? init.body : null
+        calls.push({ method: init?.method ?? 'GET', url: String(url), body })
+        if (String(url).endsWith('/profile') && init?.method === 'PUT') {
+          return new Response(JSON.stringify({ ...savedProfile, nickname: '小周' }), { status: 200 })
+        }
+        if (String(url).endsWith('/profile')) return new Response(JSON.stringify(savedProfile), { status: 200 })
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    const nickname = await screen.findByRole('textbox', { name: '昵称' })
+    expect((nickname as HTMLInputElement).value).toBe('小林')
+    fireEvent.change(nickname, { target: { value: '小周' } })
+    fireEvent.click(screen.getByRole('button', { name: /^保存$/ }))
+    expect(await screen.findByText('已保存。首页会显示「你好，小周」。')).toBeTruthy()
+    const saved = calls.find((call) => call.method === 'PUT' && call.url.endsWith('/profile'))
+    const payload = JSON.parse(saved?.body ?? '{}') as {
+      nickname: string
+      major: string
+      interests: { value: string }[]
+      push_preferences: { categories: string[] }
+      complete: boolean
+    }
+    expect(payload.nickname).toBe('小周')
+    expect(payload.major).toBe('计算机')
+    expect(payload.interests.map((item) => item.value)).toEqual(['人工智能'])
+    expect(payload.push_preferences.categories).toEqual(['竞赛'])
+    expect(payload.complete).toBe(false)
+  })
+
+  it('上传图片和恢复默认都交给设置保存', () => {
+    const onBackgroundFile = vi.fn()
+    const onClearBackground = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPage
+          session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+          theme="system"
+          windowClose="tray"
+          openAtLogin={false}
+          loginState={null}
+          systemCalendar={false}
+          systemCalendarError={null}
+          background
+          backgroundUrl="blob:background"
+          recognition={{ mode: 'local', base_url: null, model: null }}
+          pending={false}
+          error={null}
+          onTheme={() => undefined}
+          onWindowClose={() => undefined}
+          onOpenAtLogin={() => undefined}
+          onSystemCalendar={() => undefined}
+          onBackgroundFile={onBackgroundFile}
+          onClearBackground={onClearBackground}
+          onRecognition={() => undefined}
+        />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByAltText('当前背景').getAttribute('src')).toBe('blob:background')
+    fireEvent.change(screen.getByLabelText('上传背景图片'), {
+      target: { files: [new File(['<svg></svg>'], 'icon.svg', { type: 'image/svg+xml' })] },
+    })
+    expect(screen.getByRole('alert').textContent).toContain('只接受 PNG')
+    expect(onBackgroundFile).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('上传背景图片'), {
+      target: { files: [new File([new Uint8Array([1, 2, 3])], 'room.png', { type: 'image/png' })] },
+    })
+    expect(onBackgroundFile).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: '恢复默认' }))
+    expect(onClearBackground).toHaveBeenCalledOnce()
+  })
+})

@@ -267,16 +267,33 @@ class _JobTitles(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.found: list[tuple[str, str]] = []
+        self._href: str | None = None
+        self._attr_title = ""
+        self._chunks: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag != "a":
+        if tag != "a" or self._href is not None:
             return
         data = {key: value or "" for key, value in attrs}
         classes = data.get("class", "").split()
         href = data.get("href", "")
         if "title" not in classes and "/intern/" not in href:
             return
-        title = _clean_listing_title(data.get("title") or "")
+        self._href = href
+        self._attr_title = data.get("title") or ""
+        self._chunks = []
+
+    def handle_data(self, data: str) -> None:
+        if self._href is not None:
+            self._chunks.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag != "a" or self._href is None:
+            return
+        title = _clean_listing_title(self._attr_title or "".join(self._chunks))
+        href = self._href
+        self._href = None
+        self._chunks = []
         if len(title) < 4 or not href:
             return
         self.found.append((title, href))
@@ -306,6 +323,41 @@ def parse_internship_listing(payload: str, page_url: str, limit: int = 15) -> li
                 published_at=None,
             )
         )
+        if len(found) >= limit:
+            break
+    return found
+
+
+def internship_listing_unreadable(payload: str, items: list[RawItem]) -> bool:
+    return not items and "/intern/" in payload
+
+
+PDF_HREF = re.compile(r"""href=["']([^"']+?\.pdf)(?:\?[^"']*)?["']""", re.IGNORECASE)
+
+
+def article_pdf_links(payload: str, title: str, page_url: str, limit: int = 2) -> list[str]:
+    needle = title.strip()[:16]
+    start = payload.find(needle) if needle else -1
+    if start < 0:
+        return []
+    chunk = payload[start:]
+    stop_at = len(chunk)
+    for word in ("前一篇", "相关文章", "竞赛主办单位", "@1992"):
+        index = chunk.find(word)
+        if index > 0:
+            stop_at = min(stop_at, index)
+    page = urlparse(page_url)
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in PDF_HREF.finditer(chunk[:stop_at]):
+        absolute = urljoin(page_url, html.unescape(match.group(1))).split("?", 1)[0]
+        target = urlparse(absolute)
+        if target.scheme not in {"http", "https"} or target.netloc != page.netloc:
+            continue
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        found.append(absolute)
         if len(found) >= limit:
             break
     return found

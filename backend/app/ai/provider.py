@@ -22,6 +22,17 @@ def message_content(body: dict) -> str:
     if not isinstance(message, dict):
         return ""
     content = message.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        content = "\n".join(parts)
+    if not isinstance(content, str) or not content.strip():
+        reasoning = message.get("reasoning_content")
+        content = reasoning if isinstance(reasoning, str) else ""
     return content if isinstance(content, str) else ""
 
 
@@ -62,6 +73,8 @@ def chat_completion(
 
 def _safe_failure(exc: Exception, api_key: str) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
+        if exc.response.status_code == 429:
+            return "这个模型现在请求太频繁。稍后再问，或在设置里换成别的模型"
         return f"模型返回 {exc.response.status_code}"
     text = str(exc)
     if api_key and api_key in text:

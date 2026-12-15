@@ -76,7 +76,7 @@ def arxiv_query_url(endpoint: str, config: dict) -> str:
     return f"{base}{separator}{params}"
 
 
-def http_get(url: str) -> str:
+def _fetch(url: str) -> httpx.Response:
     target = require_public_http(url)
     timeout = httpx.Timeout(15.0, connect=5.0)
     try:
@@ -85,7 +85,7 @@ def http_get(url: str) -> str:
                 target,
                 headers={
                     "User-Agent": USER_AGENT,
-                    "Accept": "application/atom+xml, application/rss+xml, application/xml, text/html;q=0.8, */*;q=0.5",
+                    "Accept": "application/atom+xml, application/rss+xml, application/xml, text/html;q=0.8, application/pdf;q=0.7, */*;q=0.5",
                 },
             )
             require_public_http(str(response.url))
@@ -98,4 +98,12 @@ def http_get(url: str) -> str:
         raise FetchError("来源暂时连不上，已保留原来的条目") from exc
     if len(response.content) > MAX_BYTES:
         raise FetchError("响应超过 3 MB，没有写入新条目")
-    return response.text
+    return response
+
+
+def http_get(url: str) -> str:
+    return _fetch(url).text
+
+
+def http_get_bytes(url: str) -> bytes:
+    return _fetch(url).content

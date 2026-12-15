@@ -1,7 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
-import { ApiError, chooseIdentity, fetchProfile, fetchSettings, fetchToday, saveProfile, saveSettings, saveTheme } from '@/lib/api'
+import {
+  ApiError,
+  chooseIdentity,
+  clearBackground,
+  fetchBackgroundBlob,
+  fetchProfile,
+  fetchSettings,
+  fetchToday,
+  saveProfile,
+  saveSettings,
+  saveTheme,
+  uploadBackground,
+} from '@/lib/api'
 import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
 import { CalendarPage } from '@/pages/CalendarPage'
 import { CompetitionsPage } from '@/pages/CompetitionsPage'
@@ -55,6 +67,13 @@ function SignedIn({ session }: { session: LifeOsSession }) {
     queryKey: ['settings'],
     queryFn: () => fetchSettings(session),
   })
+  const backgroundImage = useQuery({
+    queryKey: ['background-image'],
+    enabled: settingsQuery.data?.background === true,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    queryFn: async () => URL.createObjectURL(await fetchBackgroundBlob(session)),
+  })
 
   useEffect(() => {
     if (!settingsQuery.data) return
@@ -65,6 +84,12 @@ function SignedIn({ session }: { session: LifeOsSession }) {
     media.addEventListener('change', onChange)
     return () => media.removeEventListener('change', onChange)
   }, [settingsQuery.data])
+
+  useEffect(() => {
+    const url = backgroundImage.data
+    if (!url) return
+    return () => URL.revokeObjectURL(url)
+  }, [backgroundImage.data])
 
   const identityMutation = useMutation({
     mutationFn: (identity: IdentityType | null) => chooseIdentity(session, identity),
@@ -93,9 +118,37 @@ function SignedIn({ session }: { session: LifeOsSession }) {
     },
     onSuccess: ({ settings }) => queryClient.setQueryData(['settings'], settings),
   })
+  const calendarSyncMutation = useMutation({
+    mutationFn: async (enabled: boolean) => {
+      const settings = await saveSettings(session, { system_calendar: enabled })
+      if (settings.system_calendar !== enabled) {
+        throw new ApiError('这次没有写入系统日历。请退出 LifeOS 后重新打开，再试一次。', 409)
+      }
+      return settings
+    },
+    onSuccess: (settings) => queryClient.setQueryData(['settings'], settings),
+  })
   const recognitionMutation = useMutation({
     mutationFn: (recognition: RecognitionSettings) => saveSettings(session, { recognition }),
     onSuccess: (settings) => queryClient.setQueryData(['settings'], settings),
+  })
+  const uploadBackgroundMutation = useMutation({
+    mutationFn: (file: File) => uploadBackground(session, file),
+    onSuccess: async (result) => {
+      queryClient.setQueryData<AppSettings>(['settings'], (current) =>
+        current ? { ...current, background: result.background } : current,
+      )
+      await queryClient.invalidateQueries({ queryKey: ['background-image'] })
+    },
+  })
+  const clearBackgroundMutation = useMutation({
+    mutationFn: () => clearBackground(session),
+    onSuccess: (result) => {
+      queryClient.setQueryData<AppSettings>(['settings'], (current) =>
+        current ? { ...current, background: result.background } : current,
+      )
+      queryClient.removeQueries({ queryKey: ['background-image'] })
+    },
   })
 
   if (profileQuery.isLoading || settingsQuery.isLoading) return <LoadingBlock label="正在读取本地数据" />
@@ -147,7 +200,12 @@ function SignedIn({ session }: { session: LifeOsSession }) {
   }
 
   return (
-    <Workbench page={page} onPage={setPage} session={session}>
+    <Workbench
+      page={page}
+      onPage={setPage}
+      session={session}
+      backgroundUrl={settingsQuery.data?.background ? (backgroundImage.data ?? null) : null}
+    >
       {page === 'today' ? <TodayGate session={session} /> : null}
       {page === 'information' ? <InformationPage session={session} /> : null}
       {page === 'competitions' ? <CompetitionsPage session={session} /> : null}
@@ -162,8 +220,30 @@ function SignedIn({ session }: { session: LifeOsSession }) {
           windowClose={settingsQuery.data?.window_close ?? 'tray'}
           openAtLogin={settingsQuery.data?.open_at_login ?? false}
           loginState={loginMutation.data?.os ?? null}
+          systemCalendar={settingsQuery.data?.system_calendar ?? false}
+          systemCalendarError={settingsQuery.data?.system_calendar_error ?? null}
+          calendarPending={calendarSyncMutation.isPending}
+          calendarError={calendarSyncMutation.error instanceof Error ? calendarSyncMutation.error.message : null}
+          background={settingsQuery.data?.background ?? false}
+          backgroundUrl={settingsQuery.data?.background ? (backgroundImage.data ?? null) : null}
+          backgroundPending={uploadBackgroundMutation.isPending || clearBackgroundMutation.isPending}
+          backgroundError={
+            uploadBackgroundMutation.error instanceof Error
+              ? uploadBackgroundMutation.error.message
+              : clearBackgroundMutation.error instanceof Error
+                ? clearBackgroundMutation.error.message
+                : backgroundImage.error instanceof Error
+                  ? backgroundImage.error.message
+                  : null
+          }
           recognition={settingsQuery.data?.recognition ?? { mode: 'local', base_url: null, model: null }}
-          pending={themeMutation.isPending || closeMutation.isPending || loginMutation.isPending || recognitionMutation.isPending}
+          pending={
+            themeMutation.isPending ||
+            closeMutation.isPending ||
+            loginMutation.isPending ||
+            calendarSyncMutation.isPending ||
+            recognitionMutation.isPending
+          }
           error={
             themeMutation.error instanceof Error
               ? themeMutation.error.message
@@ -178,6 +258,9 @@ function SignedIn({ session }: { session: LifeOsSession }) {
           onTheme={(theme) => themeMutation.mutate(theme)}
           onWindowClose={(behavior) => closeMutation.mutate(behavior)}
           onOpenAtLogin={(enabled) => loginMutation.mutate(enabled)}
+          onSystemCalendar={(enabled) => calendarSyncMutation.mutate(enabled)}
+          onBackgroundFile={(file) => uploadBackgroundMutation.mutate(file)}
+          onClearBackground={() => clearBackgroundMutation.mutate()}
           onRecognition={(recognition) => recognitionMutation.mutate(recognition)}
         />
       ) : null}

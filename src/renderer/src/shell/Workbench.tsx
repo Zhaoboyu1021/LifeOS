@@ -34,11 +34,13 @@ export function Workbench({
   page,
   onPage,
   session,
+  backgroundUrl = null,
   children,
 }: {
   page: PageId
   onPage: (page: PageId) => void
   session: LifeOsSession
+  backgroundUrl?: string | null
   children: ReactNode
 }) {
   const collapsed = useUiStore((state) => state.collapsed)
@@ -56,11 +58,15 @@ export function Workbench({
     return () => window.removeEventListener('resize', onResize)
   }, [setCollapsed, setSecretaryOpen])
 
+  const wallpaper = backgroundUrl
+    ? { backgroundImage: `url(${JSON.stringify(backgroundUrl)})`, backgroundSize: 'cover', backgroundPosition: 'center' }
+    : undefined
+
   return (
-    <div className="flex h-full bg-background">
+    <div className={cn('flex h-full', !backgroundUrl && 'bg-background')} style={wallpaper}>
       <nav
         aria-label="主导航"
-        className={cn('flex shrink-0 flex-col bg-sidebar', collapsed ? 'w-14' : 'w-60')}
+        className={cn('flex shrink-0 flex-col', backgroundUrl ? 'bg-sidebar/80' : 'bg-sidebar', collapsed ? 'w-14' : 'w-60')}
       >
         <div className={cn('flex h-12 items-center px-4', collapsed && 'justify-center px-0')}>
           {collapsed ? (
@@ -100,7 +106,14 @@ export function Workbench({
           {collapsed ? <span className="sr-only">展开侧栏</span> : '收起侧栏'}
         </button>
       </nav>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {backgroundUrl ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--background) 68%, transparent)' }}
+          />
+        ) : null}
         <header className="relative flex h-12 items-center justify-end border-b border-black/5 px-3 dark:border-white/8">
           <span className="pointer-events-none absolute inset-x-0 text-center text-[13px] font-semibold">{titles[page]}</span>
           <button
@@ -111,7 +124,7 @@ export function Workbench({
             {secretaryOpen ? '收起秘书' : '打开秘书'}
           </button>
         </header>
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           <div className="min-w-0 flex-1">{children}</div>
           {secretaryOpen ? <SecretaryPanel session={session} /> : null}
         </div>

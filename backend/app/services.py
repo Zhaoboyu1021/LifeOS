@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.ai.briefing import build_briefing
 from app.errors import ApiError
 from app.information import list_information
+from app.system_calendar import SystemCalendarError, get_writer, replace_confirmed
 from app.models import AppSetting, CalendarEvent, TodoItem, UserInterest, UserProfile
 from app.recurrence import as_utc, expand_occurrences, ranges_overlap
 from app.schemas import (
@@ -328,6 +329,11 @@ def read_settings(db: Session) -> SettingsOut:
         window_close = str(close_value["behavior"])
     login_value = _setting_value(db, "open_at_login")
     open_at_login = bool(login_value and login_value.get("enabled") is True)
+    calendar_value = _setting_value(db, "system_calendar") or {}
+    system_calendar = calendar_value.get("enabled") is True
+    calendar_error = calendar_value.get("last_error") if system_calendar else None
+    if not isinstance(calendar_error, str) or not calendar_error:
+        calendar_error = None
     recognition_value = _setting_value(db, "recognition") or {}
     mode = recognition_value.get("mode")
     if mode not in {"local", "multimodal"}:
@@ -343,6 +349,8 @@ def read_settings(db: Session) -> SettingsOut:
         theme=theme,  # type: ignore[arg-type]
         window_close=window_close,  # type: ignore[arg-type]
         open_at_login=open_at_login,
+        system_calendar=system_calendar,
+        system_calendar_error=calendar_error,
         recognition=recognition,
     )
 
@@ -367,6 +375,17 @@ def _write_setting(db: Session, key: str, value: dict, now: datetime) -> None:
     row.updated_at = now
 
 
+def _apply_system_calendar(db: Session, enabled: bool, now: datetime) -> None:
+    try:
+        if enabled:
+            replace_confirmed(db)
+        else:
+            get_writer().remove_all()
+    except SystemCalendarError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from exc
+    _write_setting(db, "system_calendar", {"enabled": enabled, "last_error": None}, now)
+
+
 def patch_settings(db: Session, payload: SettingsPatch) -> SettingsOut:
     now = utcnow()
     changed = False
@@ -378,6 +397,9 @@ def patch_settings(db: Session, payload: SettingsPatch) -> SettingsOut:
         changed = True
     if payload.open_at_login is not None:
         _write_setting(db, "open_at_login", {"enabled": payload.open_at_login}, now)
+        changed = True
+    if payload.system_calendar is not None:
+        _apply_system_calendar(db, payload.system_calendar, now)
         changed = True
     if payload.recognition is not None:
         _write_setting(

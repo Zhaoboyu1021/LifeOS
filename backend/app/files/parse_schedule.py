@@ -75,6 +75,8 @@ class CandidateDraft:
     excerpt: str = ""
     confidence: float = 0.4
     import_target: str = "todo"
+    time_question: str | None = None
+    ambiguous_clock: tuple[int, int, int, int] | None = None
 
 
 def safe_date(year: int, month: int, day: int) -> date | None:

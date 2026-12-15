@@ -16,13 +16,26 @@ class ExtractError(RuntimeError):
     pass
 
 
+def pdf_plain_text(data: bytes) -> str:
+    if not data.startswith(b"%PDF"):
+        return ""
+    try:
+        document = pymupdf.open(stream=data, filetype="pdf")
+    except Exception:
+        return ""
+    try:
+        return "\n".join(page.get_text("text") for page in document).strip()
+    finally:
+        document.close()
+
+
 def extract_document(
     data: bytes,
     suffix: str,
     event_type: str,
     cache_dir: Path,
     work_dir: Path,
-) -> tuple[str, list[CandidateDraft], str | None]:
+) -> tuple[str, list[CandidateDraft], str | None, str]:
     if suffix == ".pdf":
         return _pdf(data, event_type, cache_dir, work_dir)
     if suffix == ".xlsx":
@@ -32,7 +45,7 @@ def extract_document(
     raise ExtractError("不支持的文件类型")
 
 
-def _pdf(data: bytes, event_type: str, cache_dir: Path, work_dir: Path) -> tuple[str, list[CandidateDraft], str | None]:
+def _pdf(data: bytes, event_type: str, cache_dir: Path, work_dir: Path) -> tuple[str, list[CandidateDraft], str | None, str]:
     try:
         document = pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:
@@ -69,12 +82,13 @@ def _pdf(data: bytes, event_type: str, cache_dir: Path, work_dir: Path) -> tuple
             drafts = _drafts_from_ocr(cells, event_type)
             extractor = "ocr"
             warning = "这份 PDF 几乎没有文本层，候选来自本地 OCR。"
-        return extractor, drafts, warning
+            text = "\n".join(cell[0] for cell in cells) or text
+        return extractor, drafts, warning, text
     finally:
         document.close()
 
 
-def _excel(data: bytes, event_type: str) -> tuple[str, list[CandidateDraft], str | None]:
+def _excel(data: bytes, event_type: str) -> tuple[str, list[CandidateDraft], str | None, str]:
     try:
         workbook = load_workbook(BytesIO(data), read_only=True, data_only=True)
     except Exception as exc:
@@ -87,10 +101,10 @@ def _excel(data: bytes, event_type: str) -> tuple[str, list[CandidateDraft], str
     finally:
         workbook.close()
     drafts = parse_table(rows, event_type)
+    lines = [" ".join("" if cell is None else str(cell) for cell in row) for row in rows]
     if not drafts:
-        lines = [" ".join("" if cell is None else str(cell) for cell in row) for row in rows]
         drafts = parse_free_text("\n".join(lines), event_type)
-    return "table", drafts, None
+    return "table", drafts, None, "\n".join(lines)
 
 
 def _image(
@@ -99,14 +113,15 @@ def _image(
     event_type: str,
     cache_dir: Path,
     work_dir: Path,
-) -> tuple[str, list[CandidateDraft], str | None]:
+) -> tuple[str, list[CandidateDraft], str | None, str]:
     image = work_dir / f"upload{suffix}"
     image.write_bytes(data)
     try:
         cells = recognize_cells(image, cache_dir)
     except OcrError as exc:
         raise ExtractError(str(exc)) from exc
-    return "ocr", _drafts_from_ocr(cells, event_type), "候选来自本地 OCR，请对照原图核对。"
+    transcript = "\n".join(cell[0] for cell in cells)
+    return "ocr", _drafts_from_ocr(cells, event_type), "候选来自本地 OCR，请对照原图核对。", transcript
 
 
 def _drafts_from_ocr(

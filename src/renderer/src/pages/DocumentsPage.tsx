@@ -62,6 +62,7 @@ export function DocumentsPage({ session }: { session: LifeOsSession }) {
       setFormError(null)
       setSelectedId(document.id)
       void queryClient.invalidateQueries({ queryKey: ['documents'] })
+      void queryClient.invalidateQueries({ queryKey: ['secretary-thread'] })
     },
     onError: (error) => setFormError(error instanceof ApiError ? error.message : '上传失败'),
   })

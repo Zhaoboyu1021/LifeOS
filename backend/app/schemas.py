@@ -129,13 +129,21 @@ class SettingsOut(BaseModel):
     theme: ThemeName
     window_close: WindowClose
     open_at_login: bool = False
+    system_calendar: bool = False
+    system_calendar_error: str | None = None
+    background: bool = False
     recognition: RecognitionSettings = RecognitionSettings()
+
+
+class BackgroundOut(BaseModel):
+    background: bool
 
 
 class SettingsPatch(BaseModel):
     theme: ThemeName | None = None
     window_close: WindowClose | None = None
     open_at_login: bool | None = None
+    system_calendar: bool | None = None
     recognition: RecognitionSettings | None = None
 
 
@@ -188,6 +196,12 @@ class ConflictOut(BaseModel):
 class EventMutation(BaseModel):
     event: EventOut
     conflicts: list[ConflictOut]
+    sync_error: str | None = None
+
+
+class EventDeleteResult(BaseModel):
+    status: Literal["deleted"]
+    sync_error: str | None = None
 
 
 class OccurrenceOut(BaseModel):
@@ -277,6 +291,10 @@ class JobLogList(BaseModel):
 
 class ActionOut(BaseModel):
     status: Literal["ok", "deleted"]
+
+
+class DataResult(BaseModel):
+    status: Literal["purged", "imported"]
 
 
 class ExtractedEventOut(BaseModel):
@@ -542,12 +560,15 @@ class MessageOut(BaseModel):
     role: str
     content: str
     created_at: datetime
+    sources: list[SourceRef] = []
+    rejected_tools: list[str] = []
 
 
 class SourceRef(BaseModel):
     source_type: str
     source_id: str
     title: str
+    url: str | None = None
 
 
 class ConfirmationOut(BaseModel):
