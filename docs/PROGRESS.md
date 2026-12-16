@@ -1,6 +1,6 @@
 # 开发进度
 
-最后更新：2026-12-16。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.3.0 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.0)，包含 Apple Silicon 和 Windows 安装包。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。
+最后更新：2026-12-16。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.3.1 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)，包含 Apple Silicon 和 Windows 安装包。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
 
 ## 环境检查
 
@@ -170,9 +170,9 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 
 提交前：前端 23 个测试通过，后端 105 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.2.0` 指向这次提交，macOS 安装包由该标签的构建上传到 Release。Windows 任务仍会在读取中文测试文件时失败，这次也不发布 Windows 安装包。
 
-## 1.3.0 相对 1.2.0
+## 1.3.1 相对 1.2.0
 
-数据目录和数据库迁移版本没有变。1.2.0 的备份可以导入 1.3.0。
+数据目录和数据库迁移版本没有变。1.2.0 的备份可以导入 1.3.1。标签 v1.3.0 的 Windows 测试里，同一行被拆成多段后日期没有写上，这一版把同一行拼回去再解析。不发布 1.3.0 的安装包。
 
 - 学生和工作仍是两种身份，不是两套软件。设置的「我的」里可以更换。工作身份填写单位或公司，不展示年级、专业、学历、实习方向和升学目标。
 - 「功能选择」决定侧栏有哪些板块。设置始终保留。还没保存过时，工作默认不带竞赛和科研；保存过后换身份不再覆盖。
@@ -181,7 +181,7 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 - macOS 图片识别仍用系统 Vision。Windows 使用安装包里的中文小模型。中文测试夹具按 UTF-8 读取。
 - 安装包仍不付费公证、不做代码签名。第一次打开时允许一次即可。
 
-提交前：前端 28 个测试通过，后端 112 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.3.0` 指向这次提交。macOS 和 Windows 安装包由该标签的构建上传。
+提交前：前端 28 个测试通过，后端 112 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.3.1` 指向这次提交。macOS 和 Windows 安装包由该标签的构建上传。
 
 ## 测试
 
@@ -244,7 +244,7 @@ Phase 6 追加的检查：
 
 ## 已知限制
 
-- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.0 同时发布 Apple Silicon 和 Windows。
+- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1 同时发布 Apple Silicon 和 Windows。v1.3.0 不发布安装包。
 - macOS 包是 ad-hoc 签名，没有 Developer ID 和公证。另一台 Mac 会被 Gatekeeper 拦住。安装包使用 Electron 默认图标。
 - 开机启动选项可以保存，但本机未签名包无法向 macOS 登记登录项，日志出现 `Operation not permitted`。
 - Windows 安装包没有代码签名。图片识别使用包内的中文小模型；macOS 仍用系统 Vision。

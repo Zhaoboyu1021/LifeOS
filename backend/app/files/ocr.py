@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 from app.paths import bundle_root
@@ -40,7 +41,7 @@ def onnx_cells(image_path: Path) -> list[tuple[str, float, float, float, float]]
         raise OcrError("没有识别出文字")
     cells: list[tuple[str, float, float, float, float]] = []
     for box, text in zip(boxes, texts):
-        cleaned = str(text).strip()
+        cleaned = unicodedata.normalize("NFKC", str(text)).strip()
         if not cleaned:
             continue
         xs = [float(point[0]) for point in box]

@@ -524,6 +524,14 @@ def _parse_row(row: list[object], mapping: dict[str, int], event_type: str) -> C
     return draft
 
 
+def text_from_cells(cells: list[tuple[str, float, float, float, float]]) -> str:
+    usable = [cell for cell in cells if cell[0].strip()]
+    if len(usable) < 2:
+        return usable[0][0] if usable else ""
+    rows = _cluster_rows(usable)
+    return "\n".join(" ".join(cell[0] for cell in row) for row in rows)
+
+
 def drafts_from_cells(
     cells: list[tuple[str, float, float, float, float]],
     event_type: str,

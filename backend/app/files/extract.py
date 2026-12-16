@@ -7,7 +7,13 @@ import pymupdf
 from openpyxl import load_workbook
 
 from app.files.ocr import OcrError, recognize_cells
-from app.files.parse_schedule import CandidateDraft, drafts_from_cells, parse_free_text, parse_table
+from app.files.parse_schedule import (
+    CandidateDraft,
+    drafts_from_cells,
+    parse_free_text,
+    parse_table,
+    text_from_cells,
+)
 
 PDF_TEXT_MINIMUM = 20
 
@@ -129,6 +135,10 @@ def _drafts_from_ocr(
     event_type: str,
 ) -> list[CandidateDraft]:
     drafts = drafts_from_cells(cells, event_type)
-    if drafts:
+    if any(item.event_date or item.start_time for item in drafts):
         return drafts
-    return parse_free_text("\n".join(cell[0] for cell in cells), event_type)
+    ordered = sorted((cell for cell in cells if cell[0].strip()), key=lambda cell: (cell[2], cell[1]))
+    clustered = parse_free_text(text_from_cells(ordered), event_type)
+    if any(item.event_date or item.start_time for item in clustered):
+        return clustered
+    return parse_free_text(" ".join(cell[0] for cell in ordered), event_type)
