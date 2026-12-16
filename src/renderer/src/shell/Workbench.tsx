@@ -1,10 +1,10 @@
-import { BookOpen, Calendar, CalendarDays, FileText, ListTodo, Newspaper, PanelLeft, Settings, Trophy } from 'lucide-react'
+import { BookOpen, Calendar, CalendarDays, ListTodo, Newspaper, PanelLeft, ScanText, Settings, Trophy } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
 import { SecretaryPanel } from '@/pages/SecretaryPanel'
 import { useUiStore } from '@/store'
-import type { LifeOsSession } from '@/types'
+import type { LifeOsSession, SidebarModule } from '@/types'
 
 export type PageId = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'documents' | 'settings'
 
@@ -15,7 +15,7 @@ const items: { id: PageId; label: string; icon: typeof CalendarDays }[] = [
   { id: 'papers', label: '科研', icon: BookOpen },
   { id: 'calendar', label: '日历', icon: Calendar },
   { id: 'todos', label: '待办', icon: ListTodo },
-  { id: 'documents', label: '文件', icon: FileText },
+  { id: 'documents', label: '识别', icon: ScanText },
   { id: 'settings', label: '设置', icon: Settings },
 ]
 
@@ -26,7 +26,7 @@ const titles: Record<PageId, string> = {
   papers: '科研',
   calendar: '日历',
   todos: '待办',
-  documents: '文件',
+  documents: '识别',
   settings: '设置',
 }
 
@@ -34,12 +34,14 @@ export function Workbench({
   page,
   onPage,
   session,
+  modules,
   backgroundUrl = null,
   children,
 }: {
   page: PageId
   onPage: (page: PageId) => void
   session: LifeOsSession
+  modules: SidebarModule[]
   backgroundUrl?: string | null
   children: ReactNode
 }) {
@@ -76,7 +78,9 @@ export function Workbench({
           )}
         </div>
         <div className="flex flex-1 flex-col gap-0.5 px-2 py-2">
-          {items.map((item) => {
+          {items
+            .filter((item) => item.id === 'settings' || modules.some((id) => id === item.id))
+            .map((item) => {
             const Icon = item.icon
             const active = page === item.id
             return (

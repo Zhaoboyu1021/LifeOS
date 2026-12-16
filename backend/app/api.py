@@ -22,6 +22,7 @@ from app.ai.assistant import (
 )
 from app.information import (
     add_calendar_candidate,
+    add_site_source,
     create_source,
     delete_information_item,
     delete_source,
@@ -92,6 +93,7 @@ from app.schemas import (
     PaperList,
     PaperOut,
     RefreshOut,
+    SiteSourceIn,
     SourceIn,
     SourceList,
     SourceOut,
@@ -437,6 +439,11 @@ def read_sources(db: Session = Depends(get_db)) -> SourceList:
 @router.post("/sources", response_model=SourceOut)
 def add_source(payload: SourceIn, db: Session = Depends(get_db)) -> SourceOut:
     return SourceOut(**to_source_out(create_source(db, payload)))
+
+
+@router.post("/sources/site", response_model=SourceOut)
+def add_site(payload: SiteSourceIn, db: Session = Depends(get_db)) -> SourceOut:
+    return SourceOut(**to_source_out(add_site_source(db, payload.url, payload.name)))
 
 
 @router.patch("/sources/{source_id}", response_model=SourceOut)

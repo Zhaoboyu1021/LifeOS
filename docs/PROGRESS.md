@@ -1,6 +1,6 @@
 # 开发进度
 
-最后更新：2026-12-15。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。macOS 1.2.0 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)。1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。Windows 包还没有发布。
+最后更新：2026-12-16。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.3.0 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.0)，包含 Apple Silicon 和 Windows 安装包。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。
 
 ## 环境检查
 
@@ -51,10 +51,10 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 ## Phase 1 已实现
 
 - `npm run dev` 启动 Electron，并由主进程拉起 `lifeos` 环境里的 FastAPI。服务绑定 `127.0.0.1` 的系统分配端口，健康检查通过后打开窗口。
-- 首次没有画像时进入身份选择。学生保存或跳过画像后，`onboarding_completed` 写入 SQLite。社会人士只看到说明，可以返回重选。
+- 首次没有画像时进入身份选择。学生保存或跳过画像后进入工作台。工作不填写学生画像，选择后直接进入工作台。
 - 今日页查询课程、待办、临近截止、资讯和近期日程。最近的课程与考试列出接下来最多 3 次已确认的课程或考试，带日期，每周重复会算到下一次。空表显示空状态，不显示写死的统计数字。待确认日程不会进入今日列表。临近截止只保留还没到时间的事项。
 - 识别结果可以选择课程或考试，也可以选择不重复、每天、每周或每月。导入日历时写入日程的类型和重复。待办同样可以重复；有截止时间时，完成一次会把截止顺延到下一周期。
-- 导航有今日、日历、待办、文件和设置。设置可以切换浅色、深色、跟随系统，以及关闭窗口后留在托盘或退出。
+- 侧栏板块在设置的「功能选择」里勾选，设置始终保留。还没保存过时，学生默认包含竞赛和科研，工作默认不包含。两种身份可以在「我的」里更换。设置可以切换浅色、深色、跟随系统，以及关闭窗口后留在托盘或退出。
 - 界面参考图在 `docs/design-references/`，没有把图里的示例数据写进程序。
 
 ## Phase 2 已实现
@@ -170,7 +170,34 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 
 提交前：前端 23 个测试通过，后端 105 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.2.0` 指向这次提交，macOS 安装包由该标签的构建上传到 Release。Windows 任务仍会在读取中文测试文件时失败，这次也不发布 Windows 安装包。
 
+## 1.3.0 相对 1.2.0
+
+数据目录和数据库迁移版本没有变。1.2.0 的备份可以导入 1.3.0。
+
+- 学生和工作仍是两种身份，不是两套软件。设置的「我的」里可以更换。工作身份填写单位或公司，不展示年级、专业、学历、实习方向和升学目标。
+- 「功能选择」决定侧栏有哪些板块。设置始终保留。还没保存过时，工作默认不带竞赛和科研；保存过后换身份不再覆盖。
+- 资讯页可以添加经常访问的公开网站。有订阅就读订阅，否则读站内链接。
+- 实习岗位的标题里要出现所填的专业或岗位，才会留下。
+- macOS 图片识别仍用系统 Vision。Windows 使用安装包里的中文小模型。中文测试夹具按 UTF-8 读取。
+- 安装包仍不付费公证、不做代码签名。第一次打开时允许一次即可。
+
+提交前：前端 28 个测试通过，后端 112 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.3.0` 指向这次提交。macOS 和 Windows 安装包由该标签的构建上传。
+
 ## 测试
+
+2026-12-16：Windows 图片识别使用 RapidOCR 3.10.1 自带的中文小模型。`test_small_model_reads_an_exam_screenshot` 通过：合成图里的「高等数学」、2026-12-20、09:00–11:00 和 A301 都读出来了。macOS 仍用系统 Vision。中文测试夹具改为按 UTF-8 读取。
+
+2026-12-16：实习僧列表里，标题没有写上专业或岗位的岗位不再留下。`test_searching_internship_uses_the_web_and_filters_major_and_role` 通过：计算机和算法会留下「算法实习」「计算机算法实习」，「肖像漫画实习」不留下。安装说明写明第一次打开时在系统设置里允许一次，不关闭系统保护，也不做付费公证。
+
+2026-12-16：资讯页可以添加经常访问的公开网站。刷新时优先读页面里的 RSS 或 Atom，没有订阅就读站内链接，首页、登录和图片链接不收。自己添加的网站不会因为画像标签被藏起来。`test_added_site_uses_its_feed_and_stays_visible` 和 `test_site_without_a_feed_reads_article_links` 通过。资讯页 6 个测试通过。
+
+2026-12-16：实习招聘来源刷新时，请求走了环境里的代理，握手超时，于是显示「来源暂时连不上」。公开来源改为直接连接，超时后再试一次。来源卡片里过长的地址只显示一行，刷新按钮留在右侧。`test_public_fetch_retries_once_after_a_timeout` 通过。资讯页 5 个测试通过。
+
+2026-12-16：工作身份的「我的」把学校这一栏改成「单位/公司」，内容仍写在原来的学校字段里。换回学生后这一栏重新叫学校。设置页 7 个测试通过，其中换成工作后不再出现「学校」，出现「单位/公司」。
+
+2026-12-16：设置增加「功能选择」。勾选的板块进入侧栏，设置始终保留。还没保存过时，工作身份默认没有竞赛和科研；保存过后换身份不再改这份列表。工作身份的「我的」不填写年级、专业、学历、实习方向和升学目标，保存时仍带回原来的值。`test_work_identity_hides_research_until_the_user_turns_it_on` 通过：未设置身份时七项都在，工作默认去掉竞赛和科研，补上科研后再换成学生，科研仍在、竞赛仍不在，未知板块返回 422。设置页 7 个测试通过，画像相关后端测试与设置测试共 9 个通过，渲染进程类型检查通过。
+
+2026-12-16：欢迎页的「社会人士」改为「工作」，选择后进入工作台，侧栏没有竞赛和科研。学生和工作的「文件」都改成「识别」。设置的「我的」里可以更换身份，保存后侧栏跟着变，昵称和专业仍在。`test_work_choice_opens_the_workbench` 确认库存身份仍是 `professional`，并且 `onboarding_completed` 为真。`test_completed_student_can_switch_to_work_without_losing_the_profile` 从学生换成工作再换回，昵称「小林」和专业「计算机」都还在。
 
 2026-12-10：同一天同科目的导入会写回原来的彩色标签。`tests/test_documents.py` 里这次相关的 7 个测试通过，其中包括新的 `test_same_day_course_keeps_its_color_label`。渲染进程 `tsc -p tsconfig.web.json --noEmit` 通过。已经写进日历的红点不会自动改，需要再确认一次导入。课程编号开关的页面测试和单元测试共 7 个通过：选否后 `[SAI02001]概率统计与随机过程` 变成「概率统计与随机过程」，选是会放回编号。资讯页 3 个测试通过：点一条「刷新」只请求那一个来源，其他来源的按钮仍是「刷新」；「全部刷新」会依次请求每个来源。搜索「实习」会到公开网页查找，并按专业和岗位留下对得上的页面；原来的 arXiv 检索条件不变。资讯条目和来源可以右键删除；删掉的条目在同一来源再次刷新时不会回来，已经写入日历或待办的内容保留。`tests/test_information.py` 11 个测试通过，其中包括 `test_deleted_item_is_not_collected_again`：删掉 arXiv `2612.11716` 后再刷新，列表里只剩 `2612.11717`。`test_internship_search_drops_pages_that_are_not_jobs` 确认学会官网、考试网和计算器不会留下。填了专业或岗位后改向实习僧的公开搜索页取岗位：`test_searching_internship_uses_the_web_and_filters_major_and_role` 里，专业「计算机」、岗位「算法」会请求带这两个词的地址，换成岗位「产品」后上一条被换掉，没有岗位的专业会清掉上一批结果。资讯页 4 个测试通过，其中右键「一篇实习论文」会请求删除这条资讯。
 
@@ -217,10 +244,10 @@ Phase 6 追加的检查：
 
 ## 已知限制
 
-- v1.0.0 和 v1.1.0 的 macOS 安装包仍在 GitHub。1.2.0 的安装包由标签 `v1.2.0` 的构建上传。Windows 任务此前后端测试失败，没有生成 Windows 安装包。
+- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.0 同时发布 Apple Silicon 和 Windows。
 - macOS 包是 ad-hoc 签名，没有 Developer ID 和公证。另一台 Mac 会被 Gatekeeper 拦住。安装包使用 Electron 默认图标。
 - 开机启动选项可以保存，但本机未签名包无法向 macOS 登记登录项，日志出现 `Operation not permitted`。
-- Windows 的 GitHub Actions 任务跑过，后端测试失败，因此没有安装包。图片 OCR 不能在 Windows 上使用。
+- Windows 安装包没有代码签名。图片识别使用包内的中文小模型；macOS 仍用系统 Vision。
 - 直接连接 `github.com` 会超时。Electron 二进制和 npm 包来自 npmmirror。electron-builder 的 dmg 工具也从镜像下载。
 - 备份只能导入到数据库版本相同的 LifeOS。密钥仍要在新电脑上单独保存。
 - 采集地址如果写成域名，解析到内网 IP 时仍可能访问。字面内网 IP 会被拒绝。

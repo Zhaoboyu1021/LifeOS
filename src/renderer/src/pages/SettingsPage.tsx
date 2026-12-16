@@ -10,6 +10,7 @@ import {
   downloadDataExport,
   fetchInterests,
   fetchModelStatus,
+  chooseIdentity,
   fetchProfile,
   importDataExport,
   purgeLocalData,
@@ -17,7 +18,15 @@ import {
   testModelConnection,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import type { AppSettings, LifeOsSession, LoginItemState, Profile, RecognitionSettings } from '@/types'
+import type {
+  AppSettings,
+  IdentityType,
+  LifeOsSession,
+  LoginItemState,
+  Profile,
+  RecognitionSettings,
+  SidebarModule,
+} from '@/types'
 
 const themes: { id: AppSettings['theme']; label: string }[] = [
   { id: 'system', label: '跟随系统' },
@@ -44,6 +53,9 @@ export function SettingsPage({
   backgroundUrl,
   backgroundPending = false,
   backgroundError = null,
+  modules = ['today', 'information', 'competitions', 'papers', 'calendar', 'todos', 'documents'],
+  modulesPending = false,
+  onModules = () => undefined,
   recognition,
   pending,
   error,
@@ -68,6 +80,9 @@ export function SettingsPage({
   backgroundUrl: string | null
   backgroundPending?: boolean
   backgroundError?: string | null
+  modules?: SidebarModule[]
+  modulesPending?: boolean
+  onModules?: (modules: SidebarModule[]) => void
   recognition: RecognitionSettings
   pending: boolean
   error: string | null
@@ -84,7 +99,8 @@ export function SettingsPage({
     <div className="h-full overflow-auto px-6 py-6">
       <h1 className="text-[28px] leading-9 font-semibold">设置</h1>
       <MineSection session={session} />
-      <section className="mt-6 max-w-xl rounded-2xl bg-card px-4 py-4">
+      <FeatureChoices modules={modules} pending={modulesPending} onChange={onModules} />
+      <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">外观</h2>
         <div className="mt-3 inline-flex rounded-full bg-muted p-0.5" role="radiogroup" aria-label="主题">
           {themes.map((item) => (
@@ -175,7 +191,7 @@ export function SettingsPage({
       <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">模型</h2>
         <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
-          默认使用本机文本提取和 OCR。秘书和文件里的多模态识别使用同一套地址、模型和密钥。上传时勾选，才会把已经提取出的文字发给这个模型。密钥由系统加密保存在本机，不写入数据库。
+          默认使用本机文本提取和 OCR。秘书和识别里的多模态识别使用同一套地址、模型和密钥。上传时勾选，才会把已经提取出的文字发给这个模型。密钥由系统加密保存在本机，不写入数据库。
         </p>
         <div className="mt-3 flex gap-2" role="radiogroup" aria-label="识别方式">
           <label className="inline-flex h-8 items-center gap-2 text-[13px]">
@@ -229,7 +245,7 @@ export function SettingsPage({
       <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">关于</h2>
         <p className="mt-2 text-[13px] leading-6 text-muted-foreground">
-          LifeOS 1.2.0。本地优先的学生个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
+          LifeOS 1.3.0。本地优先的个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
         </p>
         <DataDirectory />
       </section>
@@ -239,6 +255,53 @@ export function SettingsPage({
 
 const stages = ['本科', '硕士', '博士', '其他']
 
+const moduleChoices: { id: SidebarModule; label: string }[] = [
+  { id: 'today', label: '今日' },
+  { id: 'information', label: '资讯' },
+  { id: 'competitions', label: '竞赛' },
+  { id: 'papers', label: '科研' },
+  { id: 'calendar', label: '日历' },
+  { id: 'todos', label: '待办' },
+  { id: 'documents', label: '识别' },
+]
+
+function FeatureChoices({
+  modules,
+  pending,
+  onChange,
+}: {
+  modules: SidebarModule[]
+  pending: boolean
+  onChange: (modules: SidebarModule[]) => void
+}) {
+  return (
+    <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
+      <h2 className="text-[13px] font-medium text-muted-foreground">功能选择</h2>
+      <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
+        勾选的板块会出现在侧栏。学生、老师和工作都可以按自己的需要打开竞赛或科研。设置始终保留。
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        {moduleChoices.map((item) => (
+          <label key={item.id} className="inline-flex h-8 items-center gap-2 text-[13px]">
+            <input
+              type="checkbox"
+              checked={modules.includes(item.id)}
+              disabled={pending}
+              onChange={(event) => {
+                const enabled = new Set(modules)
+                if (event.target.checked) enabled.add(item.id)
+                else enabled.delete(item.id)
+                onChange(moduleChoices.map((choice) => choice.id).filter((id) => enabled.has(id)))
+              }}
+            />
+            {item.label}
+          </label>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 function isProfile(value: Profile | undefined): value is Profile {
   return Boolean(value && Array.isArray(value.interests))
 }
@@ -247,6 +310,7 @@ function MineSection({ session }: { session: LifeOsSession }) {
   const queryClient = useQueryClient()
   const profileQuery = useQuery({ queryKey: ['profile'], queryFn: () => fetchProfile(session) })
   const profile = isProfile(profileQuery.data) ? profileQuery.data : undefined
+  const [identity, setIdentity] = useState<IdentityType>('student')
   const [nickname, setNickname] = useState('')
   const [school, setSchool] = useState('')
   const [major, setMajor] = useState('')
@@ -260,6 +324,7 @@ function MineSection({ session }: { session: LifeOsSession }) {
 
   useEffect(() => {
     if (!profile || ready) return
+    setIdentity(profile.identity_type === 'professional' ? 'professional' : 'student')
     setNickname(profile.nickname ?? '')
     setSchool(profile.school ?? '')
     setMajor(profile.major ?? '')
@@ -271,9 +336,9 @@ function MineSection({ session }: { session: LifeOsSession }) {
   }, [profile, ready])
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!profile) throw new Error('画像还没有读到')
-      return saveProfile(session, {
+      const saved = await saveProfile(session, {
         nickname,
         school,
         major,
@@ -286,11 +351,17 @@ function MineSection({ session }: { session: LifeOsSession }) {
         interests: profile.interests.map((item) => ({ kind: item.kind, value: item.value, origin: item.origin })),
         complete: false,
       })
+      if (identity === profile.identity_type) return saved
+      return chooseIdentity(session, identity)
     },
     onSuccess: (next) => {
       queryClient.setQueryData(['profile'], next)
       void queryClient.invalidateQueries({ queryKey: ['today'] })
-      setMessage(nickname.trim() ? `已保存。首页会显示「你好，${nickname.trim()}」。` : '已保存。首页会显示「你好」。')
+      const greeting = nickname.trim() ? `首页会显示「你好，${nickname.trim()}」。` : '首页会显示「你好」。'
+      const switched =
+        identity !== profile?.identity_type ? (identity === 'professional' ? '身份已换成工作。' : '身份已换成学生。') : ''
+      if (switched) void queryClient.invalidateQueries({ queryKey: ['settings'] })
+      setMessage(`已保存。${greeting}${switched}`)
       setSaveError(null)
     },
     onError: (reason: unknown) => {
@@ -303,7 +374,9 @@ function MineSection({ session }: { session: LifeOsSession }) {
     <section className="mt-6 max-w-xl rounded-2xl bg-card px-4 py-4">
       <h2 className="text-[13px] font-medium text-muted-foreground">我的</h2>
       <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
-        昵称会用在首页的问候。学校、专业和兴趣与原来的画像是同一份，保存在这台电脑上。
+        {identity === 'professional'
+          ? '工作身份填写昵称和单位/公司。年级、专业、学历、实习方向和升学目标不在这里填写；以前保存过的内容还在，换回学生可以再看到。'
+          : '昵称会用在首页的问候。身份可以在学生和工作之间更换。学校、专业和兴趣与原来的画像是同一份，保存在这台电脑上。'}
       </p>
       {profileQuery.isLoading ? <p className="mt-3 text-[13px] text-muted-foreground">正在读取画像。</p> : null}
       {!profileQuery.isLoading && !profile ? <p className="mt-3 text-[13px] text-destructive">画像读取失败。</p> : null}
@@ -316,6 +389,18 @@ function MineSection({ session }: { session: LifeOsSession }) {
           }}
         >
           <label className="block text-[13px]">
+            身份
+            <select
+              aria-label="身份"
+              value={identity}
+              onChange={(event) => setIdentity(event.target.value === 'professional' ? 'professional' : 'student')}
+              className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
+            >
+              <option value="student">学生</option>
+              <option value="professional">工作</option>
+            </select>
+          </label>
+          <label className="block text-[13px]">
             昵称
             <input
               aria-label="昵称"
@@ -324,67 +409,71 @@ function MineSection({ session }: { session: LifeOsSession }) {
               className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
             />
           </label>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block text-[13px]">
-              学校
-              <input
-                aria-label="学校"
-                value={school}
-                onChange={(event) => setSchool(event.target.value)}
-                className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
-              />
-            </label>
-            <label className="block text-[13px]">
-              专业
-              <input
-                aria-label="专业"
-                value={major}
-                onChange={(event) => setMajor(event.target.value)}
-                className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
-              />
-            </label>
-            <label className="block text-[13px]">
-              年级
-              <input
-                aria-label="年级"
-                value={gradeLevel}
-                onChange={(event) => setGradeLevel(event.target.value)}
-                className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
-              />
-            </label>
-            <label className="block text-[13px]">
-              学历阶段
-              <select
-                aria-label="学历阶段"
-                value={educationStage}
-                onChange={(event) => setEducationStage(event.target.value)}
-                className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
-              >
-                <option value="">暂不填写</option>
-                {stages.map((stage) => (
-                  <option key={stage}>{stage}</option>
-                ))}
-              </select>
-            </label>
-          </div>
           <label className="block text-[13px]">
-            实习与就业方向
+            {identity === 'professional' ? '单位/公司' : '学校'}
             <input
-              aria-label="实习与就业方向"
-              value={internship}
-              onChange={(event) => setInternship(event.target.value)}
+              aria-label={identity === 'professional' ? '单位/公司' : '学校'}
+              value={school}
+              onChange={(event) => setSchool(event.target.value)}
               className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
             />
           </label>
-          <label className="block text-[13px]">
-            升学目标
-            <input
-              aria-label="升学目标"
-              value={furtherStudy}
-              onChange={(event) => setFurtherStudy(event.target.value)}
-              className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
-            />
-          </label>
+          {identity === 'student' ? (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-[13px]">
+                  专业
+                  <input
+                    aria-label="专业"
+                    value={major}
+                    onChange={(event) => setMajor(event.target.value)}
+                    className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
+                  />
+                </label>
+                <label className="block text-[13px]">
+                  年级
+                  <input
+                    aria-label="年级"
+                    value={gradeLevel}
+                    onChange={(event) => setGradeLevel(event.target.value)}
+                    className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
+                  />
+                </label>
+                <label className="block text-[13px]">
+                  学历阶段
+                  <select
+                    aria-label="学历阶段"
+                    value={educationStage}
+                    onChange={(event) => setEducationStage(event.target.value)}
+                    className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
+                  >
+                    <option value="">暂不填写</option>
+                    {stages.map((stage) => (
+                      <option key={stage}>{stage}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="block text-[13px]">
+                实习与就业方向
+                <input
+                  aria-label="实习与就业方向"
+                  value={internship}
+                  onChange={(event) => setInternship(event.target.value)}
+                  className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
+                />
+              </label>
+              <label className="block text-[13px]">
+                升学目标
+                <input
+                  aria-label="升学目标"
+                  value={furtherStudy}
+                  onChange={(event) => setFurtherStudy(event.target.value)}
+                  className="mt-1 h-8 w-full rounded-[8px] border-0 bg-muted px-2"
+                />
+              </label>
+            </>
+          ) : null}
           <button
             type="submit"
             disabled={save.isPending}

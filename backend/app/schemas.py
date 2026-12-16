@@ -125,6 +125,9 @@ class RecognitionSettings(BaseModel):
     model: str | None = None
 
 
+SidebarModule = Literal["today", "information", "competitions", "papers", "calendar", "todos", "documents"]
+
+
 class SettingsOut(BaseModel):
     theme: ThemeName
     window_close: WindowClose
@@ -133,6 +136,7 @@ class SettingsOut(BaseModel):
     system_calendar_error: str | None = None
     background: bool = False
     recognition: RecognitionSettings = RecognitionSettings()
+    modules: list[SidebarModule] = []
 
 
 class BackgroundOut(BaseModel):
@@ -145,6 +149,7 @@ class SettingsPatch(BaseModel):
     open_at_login: bool | None = None
     system_calendar: bool | None = None
     recognition: RecognitionSettings | None = None
+    modules: list[SidebarModule] | None = None
 
 
 class EventIn(BaseModel):
@@ -393,6 +398,11 @@ class SourceIn(BaseModel):
     enabled: bool = True
     fetch_interval_minutes: int = 360
     category: InfoCategory = "custom"
+
+
+class SiteSourceIn(BaseModel):
+    url: str = Field(min_length=4, max_length=500)
+    name: str | None = Field(default=None, max_length=120)
 
 
 class SourcePatch(BaseModel):

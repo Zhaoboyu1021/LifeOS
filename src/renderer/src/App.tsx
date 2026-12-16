@@ -20,14 +20,13 @@ import { CompetitionsPage } from '@/pages/CompetitionsPage'
 import { DocumentsPage } from '@/pages/DocumentsPage'
 import { InformationPage } from '@/pages/InformationPage'
 import { PapersPage } from '@/pages/PapersPage'
-import { ProfessionalPage } from '@/pages/ProfessionalPage'
 import { SettingsPage } from '@/pages/SettingsPage'
 import { StudentProfilePage } from '@/pages/StudentProfilePage'
 import { TodayPage } from '@/pages/TodayPage'
 import { TodosPage } from '@/pages/TodosPage'
 import { WelcomePage } from '@/pages/WelcomePage'
 import { Workbench, type PageId } from '@/shell/Workbench'
-import type { AppSettings, IdentityType, LifeOsSession, RecognitionSettings } from '@/types'
+import type { AppSettings, IdentityType, LifeOsSession, RecognitionSettings, SidebarModule } from '@/types'
 
 function applyTheme(theme: AppSettings['theme']) {
   const dark =
@@ -128,6 +127,10 @@ function SignedIn({ session }: { session: LifeOsSession }) {
     },
     onSuccess: (settings) => queryClient.setQueryData(['settings'], settings),
   })
+  const modulesMutation = useMutation({
+    mutationFn: (modules: SidebarModule[]) => saveSettings(session, { modules }),
+    onSuccess: (settings) => queryClient.setQueryData(['settings'], settings),
+  })
   const recognitionMutation = useMutation({
     mutationFn: (recognition: RecognitionSettings) => saveSettings(session, { recognition }),
     onSuccess: (settings) => queryClient.setQueryData(['settings'], settings),
@@ -163,16 +166,12 @@ function SignedIn({ session }: { session: LifeOsSession }) {
   const profile = profileQuery.data
   if (!profile) return <ErrorBlock message="没有读到画像" onRetry={() => void profileQuery.refetch()} />
 
-  if (!profile.onboarding_completed) {
-    if (profile.identity_type === 'professional') {
-      return (
-        <ProfessionalPage
-          pending={identityMutation.isPending}
-          error={identityMutation.error instanceof Error ? identityMutation.error.message : null}
-          onBack={() => identityMutation.mutate(null)}
-        />
-      )
-    }
+  const work = profile.identity_type === 'professional'
+  const modules = settingsQuery.data?.modules ?? []
+  const openModules = new Set<string>(modules)
+  const visiblePage: PageId = page !== 'settings' && !openModules.has(page) ? (modules[0] ?? 'settings') : page
+
+  if (!profile.onboarding_completed && !work) {
     if (profile.identity_type === 'student') {
       return (
         <StudentProfilePage
@@ -201,19 +200,20 @@ function SignedIn({ session }: { session: LifeOsSession }) {
 
   return (
     <Workbench
-      page={page}
+      page={visiblePage}
       onPage={setPage}
       session={session}
+      modules={modules}
       backgroundUrl={settingsQuery.data?.background ? (backgroundImage.data ?? null) : null}
     >
-      {page === 'today' ? <TodayGate session={session} /> : null}
-      {page === 'information' ? <InformationPage session={session} /> : null}
-      {page === 'competitions' ? <CompetitionsPage session={session} /> : null}
-      {page === 'papers' ? <PapersPage session={session} /> : null}
-      {page === 'calendar' ? <CalendarPage session={session} /> : null}
-      {page === 'todos' ? <TodosPage session={session} /> : null}
-      {page === 'documents' ? <DocumentsPage session={session} /> : null}
-      {page === 'settings' ? (
+      {visiblePage === 'today' ? <TodayGate session={session} /> : null}
+      {visiblePage === 'information' ? <InformationPage session={session} /> : null}
+      {visiblePage === 'competitions' ? <CompetitionsPage session={session} /> : null}
+      {visiblePage === 'papers' ? <PapersPage session={session} /> : null}
+      {visiblePage === 'calendar' ? <CalendarPage session={session} /> : null}
+      {visiblePage === 'todos' ? <TodosPage session={session} /> : null}
+      {visiblePage === 'documents' ? <DocumentsPage session={session} /> : null}
+      {visiblePage === 'settings' ? (
         <SettingsPage
           session={session}
           theme={settingsQuery.data?.theme ?? 'system'}
@@ -236,6 +236,9 @@ function SignedIn({ session }: { session: LifeOsSession }) {
                   ? backgroundImage.error.message
                   : null
           }
+          modules={modules}
+          modulesPending={modulesMutation.isPending}
+          onModules={(next) => modulesMutation.mutate(next)}
           recognition={settingsQuery.data?.recognition ?? { mode: 'local', base_url: null, model: null }}
           pending={
             themeMutation.isPending ||

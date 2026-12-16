@@ -13,7 +13,7 @@ type WelcomePageProps = {
 
 const choices: { id: IdentityType; label: string; detail: string; icon: typeof GraduationCap }[] = [
   { id: 'student', label: '学生', detail: '填写画像后进入工作台', icon: GraduationCap },
-  { id: 'professional', label: '社会人士', detail: '查看后续开放说明', icon: Briefcase },
+  { id: 'professional', label: '工作', detail: '直接进入工作台', icon: Briefcase },
 ]
 
 export function WelcomePage({ pending, error, onContinue }: WelcomePageProps) {
@@ -24,7 +24,7 @@ export function WelcomePage({ pending, error, onContinue }: WelcomePageProps) {
       <section className="w-full max-w-[520px]">
         <h1 className="text-center text-[34px] leading-10 font-semibold">选择你的身份</h1>
         <p className="mx-auto mt-3 max-w-md text-center text-[13px] leading-6 text-muted-foreground">
-          学生会进入画像设置。社会人士可以查看说明并返回重选。第一版的工作台只对学生开放。
+          学生会先填写画像，工作直接进入。侧栏显示哪些板块，之后在设置的「功能选择」里改。
         </p>
         <div className="mt-10 grid grid-cols-2 gap-3" role="radiogroup" aria-label="身份">
           {choices.map((choice) => {

@@ -30,10 +30,10 @@
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | GET | /api/v1/profile | 没有完成引导时返回空画像 |
-| PUT | /api/v1/profile | 保存学生画像。社会人士不能借此进入完整工作台 |
+| PUT | /api/v1/profile | 保存画像。学生和工作都可以保存。选择工作身份时直接完成引导 |
 | POST | /api/v1/profile/identity | 记录身份选择 |
 | GET, POST, DELETE | /api/v1/interests | 读取、添加和删除画像标签。添加时 body 标明 kind 与 explicit 或 inferred。同一个词不会重复添加 |
-| GET, PATCH | /api/v1/settings | 主题、关闭窗口、开机启动、系统日历、是否已有自定义背景和识别设置。不接收密钥。打开系统日历时，把已确认日程写入系统「日历」里名为 LifeOS 的那一本；写不进去时设置保持关闭。关掉时删除这本日历 |
+| GET, PATCH | /api/v1/settings | 主题、关闭窗口、开机启动、系统日历、是否已有自定义背景、识别设置和侧栏板块 `modules`。板块取值是 today、information、competitions、papers、calendar、todos、documents。没有保存过时，工作身份默认不含 competitions 和 papers，其余身份默认七项都开。保存后换身份不再改这份列表。未知取值返回 422。设置页本身不在这份列表里。不接收密钥。打开系统日历时，把已确认日程写入系统「日历」里名为 LifeOS 的那一本；写不进去时设置保持关闭。关掉时删除这本日历 |
 | GET, POST, DELETE | /api/v1/settings/background | 读取、更换或去掉窗口背景。只接受 PNG、JPG、WEBP 和 GIF，最大 8 MB。图片存在本机 `uploads/appearance`，不进入文件列表，也不会发给模型。清除本地数据时一起删掉 |
 | PUT, DELETE | /api/v1/model-key | 主进程把解密后的密钥放进进程内存，或清除它 |
 | GET | /api/v1/model/status | 是否已配置地址、模型名和密钥。不返回密钥 |
@@ -72,8 +72,9 @@
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | GET, POST, PATCH, DELETE | /api/v1/sources | 管理信息源 |
+| POST | /api/v1/sources/site | 添加经常访问的网站。只接受公开的 http 或 https 地址，不填协议时按 https。名称可空，空着用来源主机名。同一个地址不能加两次。刷新时优先读页面里的 RSS 或 Atom 订阅，没有订阅就读站内链接 |
 | POST | /api/v1/sources/{id}/fetch | 手动刷新一个源 |
-| GET | /api/v1/information | 搜索、分类、排序。画像里有标签时，默认只返回标题、摘要或类别对得上的条目；用 q 搜索时仍按关键词查找 |
+| GET | /api/v1/information | 搜索、分类、排序。画像里有标签时，默认只返回标题、摘要或类别对得上的条目；用户自己添加的网站不受这层过滤。用 q 搜索时仍按关键词查找 |
 | POST | /api/v1/information/search | 按关键词采集公开条目。默认向公开网页搜索。搜索词里有「科研」才向 arXiv 采集。实习招聘仍走公开网页，并可带 `major`、`role` 筛选专业和岗位。不是这次搜索建出来的来源，检索条件不变 |
 | DELETE | /api/v1/information/{id} | 删除这一条。已写入日历或待办的内容保留。同一来源再次刷新时不会把这条重新采集回来 |
 | POST | /api/v1/information/{id}/feedback | 已读、收藏、不感兴趣 |

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
 import { TagSuggestions } from '@/components/TagSuggestions'
 import { Button } from '@/components/ui/button'
-import { addInterest, ApiError, deleteInformation, deleteSource, fetchInformation, fetchProfile, fetchSources, refreshSource, searchInformation, sendFeedback } from '@/lib/api'
+import { addInterest, addSiteSource, ApiError, deleteInformation, deleteSource, fetchInformation, fetchProfile, fetchSources, refreshSource, searchInformation, sendFeedback } from '@/lib/api'
 import { categoryLabels } from '@/lib/tags'
 import type { LifeOsSession } from '@/types'
 
@@ -18,6 +18,9 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
   const [searchNote, setSearchNote] = useState<string | null>(null)
   const [tagMessage, setTagMessage] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
+  const [siteUrl, setSiteUrl] = useState('')
+  const [siteName, setSiteName] = useState('')
+  const [addingSite, setAddingSite] = useState(false)
   const [menu, setMenu] = useState<{ x: number; y: number; label: string; run: () => Promise<void> } | null>(null)
   const majorTouched = useRef(false)
   const profileQuery = useQuery({ queryKey: ['profile'], queryFn: () => fetchProfile(session), retry: false })
@@ -220,6 +223,50 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
         {searchNote ? <p className="mt-2 text-[12px] text-muted-foreground">{searchNote}</p> : null}
       </form>
       {formError ? <p className="mt-2 text-[13px] text-destructive">{formError}</p> : null}
+      <form
+        className="mt-4"
+        onSubmit={(event) => {
+          event.preventDefault()
+          const url = siteUrl.trim()
+          if (!url || addingSite) return
+          setAddingSite(true)
+          setFormError(null)
+          void addSiteSource(session, url, siteName.trim())
+            .then(async (source) => {
+              setSiteUrl('')
+              setSiteName('')
+              reloadInformation()
+              setRefreshError(await refreshOne(source.id))
+            })
+            .catch((error: unknown) => {
+              setFormError(error instanceof ApiError ? error.message : '没有添加这个网站')
+            })
+            .finally(() => setAddingSite(false))
+        }}
+      >
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={siteUrl}
+            onChange={(event) => setSiteUrl(event.target.value)}
+            aria-label="网站链接"
+            placeholder="经常看的网站，例如 https://example.com"
+            className="h-8 min-w-72 flex-1 rounded-md border border-border bg-background px-2 text-[13px]"
+          />
+          <input
+            value={siteName}
+            onChange={(event) => setSiteName(event.target.value)}
+            aria-label="来源名称"
+            placeholder="名称，可不填"
+            className="h-8 min-w-36 rounded-md border border-border bg-background px-2 text-[13px]"
+          />
+          <Button type="submit" variant="outline" disabled={addingSite || !siteUrl.trim()}>
+            {addingSite ? '正在添加' : '添加'}
+          </Button>
+        </div>
+        <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
+          添加后会立刻读取这个网站。页面里有订阅就用订阅，否则读取站内的新链接。右键这条来源可以删除。
+        </p>
+      </form>
       {sources.length === 0 ? (
         <p className="mt-6 text-[13px] text-muted-foreground">还没有添加信息源。</p>
       ) : (
@@ -240,18 +287,19 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
               return (
                 <li
                   key={source.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2"
+                  className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2"
                   onContextMenu={(event) => openMenu(event, source.name, () => removeSource(source.id))}
                 >
-                  <div>
-                    <p className="text-[13px] font-medium">{source.name}</p>
-                    <p className="text-[12px] text-muted-foreground">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13px] font-medium">{source.name}</p>
+                    <p className="truncate text-[12px] text-muted-foreground" title={source.endpoint}>
                       {categoryLabels[source.category]} · {source.endpoint}
                     </p>
                     {source.last_error ? <p className="text-[12px] text-destructive">{source.last_error}</p> : null}
                   </div>
                   <Button
                     variant="outline"
+                    className="shrink-0"
                     aria-label={`${source.name}刷新`}
                     disabled={refreshing || refreshingAll}
                     onClick={() => void refreshSelected(source.id)}

@@ -29,6 +29,7 @@ win:
     - target: nsis
       arch:
         - x64
+  artifactName: LifeOS-${version}-x64.${ext}
   signAndEditExecutable: false
 nsis:
   oneClick: false

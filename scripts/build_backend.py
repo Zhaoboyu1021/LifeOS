@@ -67,6 +67,8 @@ def build() -> None:
     ]
     if helper is not None:
         args.extend(["--add-data", f"{helper}{os.pathsep}bin"])
+    if sys.platform == "win32":
+        args.extend(["--collect-all", "rapidocr", "--collect-all", "onnxruntime"])
     args.append(str(BACKEND / "app" / "__main__.py"))
     run(args)
     executable = BACKEND / "dist" / "lifeos-backend" / ("lifeos-backend.exe" if sys.platform == "win32" else "lifeos-backend")

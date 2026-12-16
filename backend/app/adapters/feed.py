@@ -222,6 +222,96 @@ class _Links(HTMLParser):
             self._parts.append(data)
 
 
+class _FeedHref(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.href: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "link" or self.href:
+            return
+        data = {key.lower(): value or "" for key, value in attrs}
+        rel = data.get("rel", "").lower().split()
+        kind = data.get("type", "").lower()
+        if "alternate" in rel and ("rss" in kind or "atom" in kind):
+            self.href = data.get("href") or None
+
+
+def discover_feed_url(payload: str, page_url: str) -> str | None:
+    parser = _FeedHref()
+    parser.feed(payload)
+    parser.close()
+    if not parser.href:
+        return None
+    absolute = urljoin(page_url, parser.href).split("#", 1)[0]
+    target = urlparse(absolute)
+    if target.scheme not in {"http", "https"} or not target.netloc:
+        return None
+    if absolute.rstrip("/") == page_url.rstrip("/"):
+        return None
+    return absolute
+
+
+_SITE_NAV = {
+    "首页",
+    "主页",
+    "登录",
+    "注册",
+    "关于",
+    "关于我们",
+    "联系我们",
+    "联系",
+    "隐私政策",
+    "使用条款",
+    "网站地图",
+    "更多",
+    "下一页",
+    "上一页",
+    "home",
+    "login",
+    "sign in",
+    "english",
+}
+_SKIP_SUFFIX = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".css", ".js", ".zip")
+
+
+def parse_site_page(payload: str, page_url: str, limit: int = 20) -> list[RawItem]:
+    page = urlparse(page_url)
+    parser = _Links()
+    parser.feed(payload)
+    parser.close()
+    found: list[RawItem] = []
+    seen: set[str] = set()
+    for text, href in parser.links:
+        title = " ".join(text.split())
+        if len(title) < 4 or len(title) > 80 or title.casefold() in _SITE_NAV:
+            continue
+        if href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        absolute = urljoin(page_url, href).split("#", 1)[0]
+        target = urlparse(absolute)
+        if target.scheme not in {"http", "https"} or target.netloc != page.netloc:
+            continue
+        path = target.path.rstrip("/").lower()
+        if not path or path.endswith(_SKIP_SUFFIX):
+            continue
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        found.append(
+            RawItem(
+                external_id=absolute,
+                title=title[:300],
+                summary=None,
+                canonical_url=absolute,
+                published_at=None,
+            )
+        )
+        if len(found) >= limit:
+            break
+    return found
+
+
 def parse_html_listing(payload: str, page_url: str, limit: int = 20) -> list[RawItem]:
     page = urlparse(page_url)
     parser = _Links()

@@ -108,7 +108,7 @@ export function DocumentsPage({ session }: { session: LifeOsSession }) {
             name="file"
             type="file"
             accept=".pdf,.png,.jpg,.jpeg,.xlsx,application/pdf,image/png,image/jpeg"
-            aria-label="选择考试文件"
+            aria-label="选择要识别的文件"
             className="text-[13px]"
           />
           <label className="flex items-center gap-2 text-[13px]">
@@ -152,7 +152,7 @@ export function DocumentsPage({ session }: { session: LifeOsSession }) {
         </div>
       </form>
       {documents.length === 0 ? (
-        <p className="px-6 py-6 text-[13px] text-muted-foreground">还没有上传考试文件。可以上传 PDF、截图或 xlsx。</p>
+        <p className="px-6 py-6 text-[13px] text-muted-foreground">还没有要识别的文件。可以上传 PDF、截图或 xlsx。</p>
       ) : (
         <div className="flex min-h-0 flex-1">
           <ul className="w-64 shrink-0 overflow-auto border-r border-border p-2">

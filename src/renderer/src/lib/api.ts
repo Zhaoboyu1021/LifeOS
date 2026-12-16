@@ -267,6 +267,13 @@ export function createSource(session: Session, body: Omit<SourceRecord, 'id' | '
   return apiRequest<SourceRecord>(session, '/api/v1/sources', { method: 'POST', body: JSON.stringify(body) })
 }
 
+export function addSiteSource(session: Session, url: string, name: string) {
+  return apiRequest<SourceRecord>(session, '/api/v1/sources/site', {
+    method: 'POST',
+    body: JSON.stringify({ url, name: name || null }),
+  })
+}
+
 export function deleteSource(session: Session, sourceId: string) {
   return apiRequest<{ status: string }>(session, `/api/v1/sources/${sourceId}`, { method: 'DELETE' })
 }

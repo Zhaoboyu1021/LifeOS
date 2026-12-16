@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from app.paths import bundle_root
 
 SOURCE = Path(__file__).with_name("vision_ocr.swift")
+_ENGINE = None
 
 
 class OcrError(RuntimeError):
@@ -20,6 +22,48 @@ def recognize_image(image_path: Path, cache_dir: Path) -> str:
 
 
 def recognize_cells(image_path: Path, cache_dir: Path) -> list[tuple[str, float, float, float, float]]:
+    if sys.platform == "darwin":
+        return _vision_cells(image_path, cache_dir)
+    return onnx_cells(image_path)
+
+
+def onnx_cells(image_path: Path) -> list[tuple[str, float, float, float, float]]:
+    try:
+        result = _onnx_engine()(str(image_path))
+    except OcrError:
+        raise
+    except Exception as exc:
+        raise OcrError("本地图片识别没有跑起来") from exc
+    texts = getattr(result, "txts", None)
+    boxes = getattr(result, "boxes", None)
+    if not texts or boxes is None:
+        raise OcrError("没有识别出文字")
+    cells: list[tuple[str, float, float, float, float]] = []
+    for box, text in zip(boxes, texts):
+        cleaned = str(text).strip()
+        if not cleaned:
+            continue
+        xs = [float(point[0]) for point in box]
+        ys = [float(point[1]) for point in box]
+        cells.append((cleaned, min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)))
+    if not cells:
+        raise OcrError("没有识别出文字")
+    return cells
+
+
+def _onnx_engine():
+    global _ENGINE
+    if _ENGINE is not None:
+        return _ENGINE
+    try:
+        from rapidocr import RapidOCR
+    except ImportError as exc:
+        raise OcrError("没有安装本地图片识别") from exc
+    _ENGINE = RapidOCR(params={"Global.log_level": "error"})
+    return _ENGINE
+
+
+def _vision_cells(image_path: Path, cache_dir: Path) -> list[tuple[str, float, float, float, float]]:
     binary = _binary(cache_dir)
     completed = subprocess.run(
         [str(binary), str(image_path)],

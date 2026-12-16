@@ -13,7 +13,9 @@ from openpyxl import Workbook
 from PIL import Image, ImageDraw, ImageFont
 
 from app.config import Settings
+from app.files.extract import _drafts_from_ocr
 from app.files.multimodal import candidates_from_model_text, summarize_transcript
+from app.files.ocr import onnx_cells
 from app.files.parse_schedule import CandidateDraft
 from app.main import create_app
 from tests.conftest import auth_headers
@@ -758,3 +760,34 @@ def test_screenshot_ocr_does_not_invent_a_year(client: TestClient) -> None:
     for item in body["candidates"]:
         if item["event_date"] is not None:
             assert item["event_date"] == "2026-12-20"
+
+
+def _exam_screenshot(path: Path) -> None:
+    text = "2026年12月20日 09:00-11:00 高等数学 期末考试 地点：A301"
+    font_path = Path("/Library/Fonts/Arial Unicode.ttf")
+    if font_path.is_file():
+        image = Image.new("RGB", (1800, 220), "white")
+        draw = ImageDraw.Draw(image)
+        draw.text((30, 80), text, fill="black", font=ImageFont.truetype(str(font_path), 48))
+        image.save(path)
+        return
+    document = pymupdf.open()
+    page = document.new_page(width=2000, height=300)
+    page.insert_text((60, 160), text, fontname="china-s", fontsize=48)
+    document[-1].get_pixmap(dpi=200).save(path)
+    document.close()
+
+
+def test_small_model_reads_an_exam_screenshot(tmp_path: Path) -> None:
+    image = tmp_path / "exam.png"
+    _exam_screenshot(image)
+    cells = onnx_cells(image)
+    transcript = "".join(cell[0] for cell in cells)
+    assert "高等数学" in transcript
+    assert "A301" in transcript
+    drafts = _drafts_from_ocr(cells, "exam")
+    math = next(item for item in drafts if "数学" in item.title)
+    assert math.event_date == date(2026, 12, 20)
+    assert math.start_time == "09:00"
+    assert math.end_time == "11:00"
+    assert math.location == "A301"

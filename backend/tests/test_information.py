@@ -4,8 +4,10 @@ from urllib.parse import unquote
 import pymupdf
 from fastapi.testclient import TestClient
 
+import httpx
+
 from app.adapters.feed import article_pdf_links, explicit_dates, parse_internship_listing
-from app.adapters.http_source import FetchError
+from app.adapters.http_source import FetchError, http_get
 from tests.conftest import auth_headers
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -14,7 +16,7 @@ REAL_PAPERS = {"2612.11716", "2612.11717"}
 
 
 def _fixture(name: str) -> str:
-    return (FIXTURES / name).read_text()
+    return (FIXTURES / name).read_text(encoding="utf-8")
 
 
 def _source(client: TestClient, **extra: object) -> dict:
@@ -162,6 +164,39 @@ def test_contest_homepage_does_not_invent_a_deadline(client: TestClient, monkeyp
     assert events.json()["items"] == []
 
 
+def test_public_fetch_retries_once_after_a_timeout(monkeypatch) -> None:
+    calls = {"count": 0}
+
+    class Response:
+        content = b"ok"
+        text = "ok"
+        url = "https://example.com/feed"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class Client:
+        def __init__(self, *_args: object, **kwargs: object) -> None:
+            assert kwargs.get("trust_env") is False
+
+        def __enter__(self) -> "Client":
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+        def get(self, _url: str, headers: dict[str, str]) -> Response:
+            calls["count"] += 1
+            assert "LifeOS" in headers["User-Agent"]
+            if calls["count"] == 1:
+                raise httpx.ConnectTimeout("timed out")
+            return Response()
+
+    monkeypatch.setattr("app.adapters.http_source.httpx.Client", Client)
+    assert http_get("https://example.com/feed") == "ok"
+    assert calls["count"] == 2
+
+
 def test_failed_refresh_keeps_existing_items(client: TestClient, monkeypatch) -> None:
     pages = iter([_fixture("arxiv-api.xml")])
 
@@ -279,7 +314,7 @@ def test_searching_internship_uses_the_web_and_filters_major_and_role(client: Te
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["category"] == "internship"
-    assert body["note"] is None
+    assert body["note"] == "标题里没有这个专业或岗位的，没有留下。"
     assert body["inserted"] == 2
     assert seen and seen[0].startswith("https://www.shixiseng.com/interns?")
     plain = unquote(seen[0])
@@ -290,7 +325,7 @@ def test_searching_internship_uses_the_web_and_filters_major_and_role(client: Te
         params={"q": "实习", "category": "internship"},
     )
     assert listed.status_code == 200, listed.text
-    assert {item["title"] for item in listed.json()["items"]} == {"算法实习", "数字媒体实习"}
+    assert {item["title"] for item in listed.json()["items"]} == {"算法实习", "计算机算法实习"}
     narrowed = client.post(
         "/api/v1/information/search",
         headers=auth_headers(),
@@ -417,7 +452,7 @@ def test_unreadable_internship_page_keeps_the_previous_jobs(client: TestClient, 
         item["title"]
         for item in client.get("/api/v1/information", headers=auth_headers(), params={"category": "internship"}).json()["items"]
     ]
-    assert set(titles) == {"算法实习", "数字媒体实习"}
+    assert set(titles) == {"算法实习", "计算机算法实习"}
 
 
 def test_marked_jobs_stay_when_the_listing_changes(client: TestClient, monkeypatch) -> None:
@@ -456,9 +491,9 @@ def test_marked_jobs_stay_when_the_listing_changes(client: TestClient, monkeypat
         assert response.status_code == 200, response.text
 
     first = search("算法")
-    assert {item["title"] for item in first["items"]} == {"算法实习", "数字媒体实习"}
+    assert {item["title"] for item in first["items"]} == {"算法实习", "计算机算法实习"}
     mark("算法实习", "favorite")
-    mark("数字媒体实习", "not_interested")
+    mark("计算机算法实习", "not_interested")
     search("产品")
     mark("产品实习", "registered")
     assert titles() == {"算法实习", "产品实习"}
@@ -628,3 +663,68 @@ def test_private_source_address_is_rejected(client: TestClient) -> None:
         )
         assert response.status_code == 422, endpoint
     assert client.get("/api/v1/sources", headers=auth_headers()).json()["items"] == []
+
+
+def test_added_site_uses_its_feed_and_stays_visible(client: TestClient, monkeypatch) -> None:
+    home = """<html><head>
+<link rel="alternate" type="application/rss+xml" href="/feed.xml">
+</head><body>
+<a href="/about">关于我们</a>
+<a href="/news/nav">这是页面上的导航不该被当成资讯</a>
+</body></html>"""
+    feed = """<?xml version="1.0"?><rss><channel>
+<item><title>图书馆今晚闭馆</title><link>https://news.example.com/news/1</link><guid>news-1</guid></item>
+</channel></rss>"""
+
+    def getter(url: str) -> str:
+        if url.endswith("/feed.xml"):
+            return feed
+        if "arxiv.org" in url:
+            return _fixture("arxiv-api.xml")
+        return home
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    created = client.post(
+        "/api/v1/sources/site",
+        headers=auth_headers(),
+        json={"url": "news.example.com", "name": "学校通知"},
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["name"] == "学校通知"
+    assert created.json()["endpoint"] == "https://news.example.com"
+    assert created.json()["config"]["kind"] == "site"
+    duplicate = client.post("/api/v1/sources/site", headers=auth_headers(), json={"url": "https://news.example.com"})
+    assert duplicate.status_code == 409
+    blocked = client.post("/api/v1/sources/site", headers=auth_headers(), json={"url": "http://127.0.0.1/news"})
+    assert blocked.status_code == 422
+    fetched = client.post(f"/api/v1/sources/{created.json()['id']}/fetch", headers=auth_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["status"] == "ok"
+    assert [item["title"] for item in fetched.json()["items"]] == ["图书馆今晚闭馆"]
+    papers = _source(client, name="arXiv")
+    paper_fetch = client.post(f"/api/v1/sources/{papers['id']}/fetch", headers=auth_headers())
+    assert paper_fetch.status_code == 200, paper_fetch.text
+    client.post("/api/v1/profile/identity", headers=auth_headers(), json={"identity_type": "student"})
+    tagged = client.post(
+        "/api/v1/interests",
+        headers=auth_headers(),
+        json={"kind": "custom", "value": "科研前沿", "origin": "explicit"},
+    )
+    assert tagged.status_code == 200, tagged.text
+    titles = [item["title"] for item in client.get("/api/v1/information", headers=auth_headers()).json()["items"]]
+    assert "图书馆今晚闭馆" in titles
+
+
+def test_site_without_a_feed_reads_article_links(client: TestClient, monkeypatch) -> None:
+    page = """<html><body>
+<a href="/">首页</a>
+<a href="/logo.png">校徽图片下载</a>
+<a href="/notice/12">选课系统今晚维护</a>
+</body></html>"""
+    monkeypatch.setattr("app.information.http_get", lambda url: page)
+    created = client.post("/api/v1/sources/site", headers=auth_headers(), json={"url": "https://notice.example.com/"})
+    assert created.status_code == 200, created.text
+    assert created.json()["name"] == "notice.example.com"
+    fetched = client.post(f"/api/v1/sources/{created.json()['id']}/fetch", headers=auth_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert [item["title"] for item in fetched.json()["items"]] == ["选课系统今晚维护"]

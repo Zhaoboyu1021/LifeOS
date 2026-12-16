@@ -38,6 +38,6 @@
 6. `python scripts/build_backend.py`
 7. `npx electron-builder --win --x64 --publish never`
 
-Windows 包是 NSIS 安装程序，不做代码签名。图片 OCR 依赖 macOS Vision，Windows 上图片和扫描件会得到编译失败的错误；文本 PDF 和 xlsx 不依赖 Vision。
+Windows 包是 NSIS 安装程序，不做代码签名。macOS 图片识别仍用系统 Vision。Windows 使用随安装包带上的 RapidOCR 中文小模型（ONNX），不访问网络。文本 PDF 和 xlsx 两边都不依赖 OCR。
 
 GitHub Actions 的 macOS job 同样先跑类型检查和测试，再构建 arm64 包。两个 job 都只上传 artifact，不发布 Release。

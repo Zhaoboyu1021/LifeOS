@@ -58,6 +58,96 @@ describe('资讯页', () => {
     expect(calls.some((call) => call.startsWith('POST') && call.includes('/api/v1/interests'))).toBe(true)
   })
 
+  it('添加网站后立刻刷新这个来源', async () => {
+    const calls: { method: string; url: string; body: string | null }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const body = typeof init?.body === 'string' ? init.body : null
+        calls.push({ method: init?.method ?? 'GET', url, body })
+        if (init?.method === 'POST' && url.endsWith('/sources/site')) {
+          return new Response(
+            JSON.stringify({
+              id: 'source-site',
+              name: 'news.example.com',
+              source_type: 'web',
+              endpoint: 'https://news.example.com/',
+              config: { kind: 'site' },
+              credibility: 'unknown',
+              enabled: true,
+              fetch_interval_minutes: 360,
+              category: 'custom',
+              last_fetched_at: null,
+              last_status: null,
+              last_error: null,
+            }),
+            { status: 200 },
+          )
+        }
+        if (init?.method === 'POST' && url.includes('/fetch')) {
+          return new Response(JSON.stringify({ status: 'ok', error: null, inserted: 1, items: [] }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    fireEvent.change(await screen.findByRole('textbox', { name: '网站链接' }), {
+      target: { value: 'https://news.example.com/' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '添加' }))
+    await waitFor(() => expect(calls.some((call) => call.method === 'POST' && call.url.includes('/sources/source-site/fetch'))).toBe(true))
+    const created = calls.find((call) => call.method === 'POST' && call.url.endsWith('/sources/site'))
+    expect(JSON.parse(created?.body ?? '{}')).toEqual({ url: 'https://news.example.com/', name: null })
+  })
+
+  it('来源地址过长时仍把刷新留在右侧', async () => {
+    const endpoint = `https://www.example.com/interns?keyword=${'a'.repeat(180)}&type=intern`
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const body = url.includes('/sources')
+          ? {
+              items: [
+                {
+                  id: 'source-jobs',
+                  name: '搜索：实习招聘',
+                  source_type: 'web',
+                  endpoint,
+                  config: {},
+                  credibility: 'unknown',
+                  enabled: true,
+                  fetch_interval_minutes: 360,
+                  category: 'internship',
+                  last_fetched_at: null,
+                  last_status: 'error',
+                  last_error: '来源暂时连不上，已保留原来的条目',
+                },
+              ],
+            }
+          : { items: [] }
+        return new Response(JSON.stringify(body), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    const address = await screen.findByText(/实习招聘 · https:\/\/www\.example\.com/)
+    expect(address.className).toContain('truncate')
+    const row = address.closest('li')
+    expect(row?.className).not.toContain('flex-wrap')
+    expect(row?.querySelector('button')?.textContent).toBe('刷新')
+  })
+
   it('全部刷新会采集每个来源，单条刷新只采集被点的那一条', async () => {
     const sources: SourceRecord[] = [
       {

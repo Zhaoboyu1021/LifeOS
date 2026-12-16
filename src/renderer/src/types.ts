@@ -72,6 +72,8 @@ export type RecognitionSettings = {
   model: string | null
 }
 
+export type SidebarModule = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'documents'
+
 export type AppSettings = {
   theme: 'light' | 'dark' | 'system'
   window_close: 'tray' | 'quit'
@@ -80,6 +82,7 @@ export type AppSettings = {
   system_calendar_error: string | null
   background: boolean
   recognition: RecognitionSettings
+  modules: SidebarModule[]
 }
 
 export type LoginItemState = {

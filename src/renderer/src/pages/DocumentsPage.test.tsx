@@ -17,7 +17,7 @@ describe('文件页', () => {
         <DocumentsPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
       </QueryClientProvider>,
     )
-    expect(await screen.findByText('还没有上传考试文件。可以上传 PDF、截图或 xlsx。')).toBeTruthy()
+    expect(await screen.findByText('还没有要识别的文件。可以上传 PDF、截图或 xlsx。')).toBeTruthy()
     expect(screen.getByRole('region', { name: '也可以拖动文件或图片至此处' })).toBeTruthy()
   })
 

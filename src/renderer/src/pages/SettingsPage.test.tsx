@@ -159,6 +159,79 @@ describe('设置页数据', () => {
     expect(payload.interests.map((item) => item.value)).toEqual(['人工智能'])
     expect(payload.push_preferences.categories).toEqual(['竞赛'])
     expect(payload.complete).toBe(false)
+    expect(calls.some((call) => call.url.endsWith('/profile/identity'))).toBe(false)
+  })
+
+  it('在我的里把身份从学生换成工作', async () => {
+    const calls: { method: string; url: string; body: string | null }[] = []
+    renderSettings(
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = typeof init?.body === 'string' ? init.body : null
+        calls.push({ method: init?.method ?? 'GET', url: String(url), body })
+        if (String(url).endsWith('/profile/identity') && init?.method === 'POST') {
+          return new Response(JSON.stringify({ ...savedProfile, identity_type: 'professional' }), { status: 200 })
+        }
+        if (String(url).endsWith('/profile') && init?.method === 'PUT') {
+          return new Response(JSON.stringify(savedProfile), { status: 200 })
+        }
+        if (String(url).endsWith('/profile')) return new Response(JSON.stringify(savedProfile), { status: 200 })
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    const identity = await screen.findByRole('combobox', { name: '身份' })
+    expect((identity as HTMLSelectElement).value).toBe('student')
+    fireEvent.change(identity, { target: { value: 'professional' } })
+    fireEvent.click(screen.getByRole('button', { name: /^保存$/ }))
+    expect(await screen.findByText('已保存。首页会显示「你好，小林」。身份已换成工作。')).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: '专业' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: '年级' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: '学校' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: '单位/公司' })).toBeTruthy()
+    const switched = calls.find((call) => call.method === 'POST' && call.url.endsWith('/profile/identity'))
+    expect(JSON.parse(switched?.body ?? '{}')).toEqual({ identity_type: 'professional' })
+  })
+
+  it('取消科研后不再要求把科研放进侧栏', () => {
+    const onModules = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        if (String(url).endsWith('/profile')) return new Response(JSON.stringify(savedProfile), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPage
+          session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+          theme="system"
+          windowClose="tray"
+          openAtLogin={false}
+          loginState={null}
+          systemCalendar={false}
+          systemCalendarError={null}
+          modules={['today', 'information', 'competitions', 'papers', 'calendar', 'todos', 'documents']}
+          onModules={onModules}
+          background={false}
+          backgroundUrl={null}
+          recognition={{ mode: 'local', base_url: null, model: null }}
+          pending={false}
+          error={null}
+          onTheme={() => undefined}
+          onWindowClose={() => undefined}
+          onOpenAtLogin={() => undefined}
+          onSystemCalendar={() => undefined}
+          onBackgroundFile={() => undefined}
+          onClearBackground={() => undefined}
+          onRecognition={() => undefined}
+        />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: '科研' }))
+    expect(onModules).toHaveBeenCalledWith(['today', 'information', 'competitions', 'calendar', 'todos', 'documents'])
   })
 
   it('上传图片和恢复默认都交给设置保存', () => {

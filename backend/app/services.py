@@ -100,17 +100,19 @@ def set_identity(db: Session, payload: IdentityIn) -> ProfileOut:
             further_study_goal=None,
             push_preferences={},
             reminder_preferences={},
-            onboarding_completed=False,
+            onboarding_completed=payload.identity_type == "professional",
             created_at=now,
             updated_at=now,
         )
         db.add(profile)
     else:
         if profile.onboarding_completed and payload.identity_type is None:
-            raise ApiError(409, "conflict", "已完成的学生设置不能退回身份选择")
+            raise ApiError(409, "conflict", "已进入工作台后不能退回身份选择")
         profile.identity_type = payload.identity_type
         profile.updated_at = now
-        if payload.identity_type != "student":
+        if payload.identity_type == "professional":
+            profile.onboarding_completed = True
+        elif payload.identity_type != "student":
             profile.onboarding_completed = False
     db.commit()
     db.refresh(profile)
@@ -121,9 +123,6 @@ def update_profile(db: Session, payload: ProfileUpdate) -> ProfileOut:
     profile = get_profile(db)
     if profile is None or profile.identity_type is None:
         raise ApiError(409, "conflict", "请先选择身份")
-    if payload.complete and profile.identity_type != "student":
-        raise ApiError(409, "conflict", "社会人士端尚未开放，不能进入工作台")
-
     profile.nickname = blank(payload.nickname)
     profile.school = blank(payload.school)
     profile.major = blank(payload.major)
@@ -318,6 +317,25 @@ def _setting_value(db: Session, key: str) -> dict | None:
     return None
 
 
+_MODULE_ORDER = ("today", "information", "competitions", "papers", "calendar", "todos", "documents")
+
+
+def _default_modules(identity: str | None) -> list[str]:
+    if identity == "professional":
+        return ["today", "information", "calendar", "todos", "documents"]
+    return list(_MODULE_ORDER)
+
+
+def _modules(db: Session) -> list[str]:
+    stored = _setting_value(db, "modules")
+    enabled = stored.get("enabled") if stored else None
+    if isinstance(enabled, list):
+        return [item for item in _MODULE_ORDER if item in enabled]
+    profile = get_profile(db)
+    identity = profile.identity_type if profile else None
+    return _default_modules(identity)
+
+
 def read_settings(db: Session) -> SettingsOut:
     theme_value = _setting_value(db, "theme")
     theme = "system"
@@ -352,6 +370,7 @@ def read_settings(db: Session) -> SettingsOut:
         system_calendar=system_calendar,
         system_calendar_error=calendar_error,
         recognition=recognition,
+        modules=_modules(db),  # type: ignore[arg-type]
     )
 
 
@@ -412,6 +431,12 @@ def patch_settings(db: Session, payload: SettingsPatch) -> SettingsOut:
             },
             now,
         )
+        changed = True
+    if payload.modules is not None:
+        unknown = [item for item in payload.modules if item not in _MODULE_ORDER]
+        if unknown:
+            raise ApiError(422, "validation_error", "有无法放入侧栏的功能")
+        _write_setting(db, "modules", {"enabled": [item for item in _MODULE_ORDER if item in set(payload.modules)]}, now)
         changed = True
     if changed:
         db.commit()

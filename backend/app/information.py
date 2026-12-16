@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -16,9 +17,11 @@ from app.adapters.feed import (
     contest_details,
     explicit_dates,
     internship_listing_unreadable,
+    discover_feed_url,
     parse_feed,
     parse_html_listing,
     parse_internship_listing,
+    parse_site_page,
 )
 from app.adapters.http_source import (
     FetchError,
@@ -124,6 +127,34 @@ def create_source(db: Session, payload: SourceIn) -> InformationSource:
     return row
 
 
+def add_site_source(db: Session, url: str, name: str | None) -> InformationSource:
+    text = " ".join(url.split())
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        endpoint = require_public_http(text)
+    except FetchError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from exc
+    existing = db.scalar(select(InformationSource).where(InformationSource.endpoint == endpoint))
+    if existing is not None:
+        raise ApiError(409, "conflict", "这个网站已经加过了")
+    host = (urlparse(endpoint).hostname or "").removeprefix("www.")
+    label = " ".join((name or "").split()) or host
+    if not label:
+        raise ApiError(422, "validation_error", "请填写网站链接")
+    return create_source(
+        db,
+        SourceIn(
+            name=label[:120],
+            source_type="web",
+            endpoint=endpoint,
+            config={"kind": "site"},
+            credibility="unknown",
+            category="custom",
+        ),
+    )
+
+
 def update_source(db: Session, source_id: str, payload: SourcePatch) -> InformationSource:
     row = _source(db, source_id)
     data = payload.model_dump(exclude_unset=True)
@@ -181,11 +212,17 @@ def refresh_source(db: Session, source_id: str, getter=None) -> tuple[Informatio
     fetch = getter or http_get
     try:
         payload = fetch(_request_url(source))
-        items = _parse(source, payload)
         config = source.config if isinstance(source.config, dict) else {}
-        if _uses_internship_listing(config) and internship_listing_unreadable(payload, items):
-            raise FeedError("这次没有从页面里读出岗位，已保留原来的条目")
-        items, note = _select_web_items(source, items)
+        if _is_site(source):
+            items = _read_site(source.endpoint, payload, fetch)
+            if not items:
+                raise FeedError("这个页面里没有读出新的条目，已保留原来的条目")
+            note = None
+        else:
+            items = _parse(source, payload)
+            if _uses_internship_listing(config) and internship_listing_unreadable(payload, items):
+                raise FeedError("这次没有从页面里读出岗位，已保留原来的条目")
+            items, note = _select_web_items(source, items)
         if source.category == "competition" and source.source_type == "web":
             items = _read_contest_pages(items, fetch)
     except (FetchError, FeedError) as exc:
@@ -292,7 +329,8 @@ def list_information(
         score, matched = _score(db, row, interests, sources.get(row.source_id))
         reason = _reason(db, row, matched)
         published = as_utc(row.published_at) if row.published_at else None
-        ranked.append((score, published, row.title, row.id, row, reason, bool(matched)))
+        keep = bool(matched) or _is_site(sources.get(row.source_id))
+        ranked.append((score, published, row.title, row.id, row, reason, keep))
     ranked.sort(key=lambda item: (-item[0], item[1] is None, -(item[1].timestamp() if item[1] else 0), item[2], item[3]))
     if interests and needle is None:
         related = [item for item in ranked if item[6]]
@@ -460,6 +498,27 @@ def _request_url(source: InformationSource) -> str:
     if source.source_type == "arxiv":
         return arxiv_query_url(source.endpoint, config)
     return require_public_http(source.endpoint)
+
+
+def _is_site(source: InformationSource | None) -> bool:
+    if source is None or not isinstance(source.config, dict):
+        return False
+    return source.config.get("kind") == "site"
+
+
+def _read_site(page_url: str, payload: str, fetch) -> list[RawItem]:
+    try:
+        return parse_feed(payload)
+    except FeedError:
+        pass
+    feed = discover_feed_url(payload, page_url)
+    if feed:
+        try:
+            require_public_http(feed)
+            return parse_feed(fetch(feed))
+        except (FetchError, FeedError):
+            pass
+    return parse_site_page(payload, page_url)
 
 
 def _uses_internship_listing(config: dict) -> bool:
@@ -998,9 +1057,18 @@ def _is_job_page(item: RawItem) -> bool:
 def _select_web_items(source: InformationSource, items: list[RawItem]) -> tuple[list[RawItem], str | None]:
     config = source.config if isinstance(source.config, dict) else {}
     if _uses_internship_listing(config):
-        if items:
+        if not items:
+            return [], "这个专业和岗位暂时没有公开的实习岗位。"
+        words = [str(config.get("major") or "").strip(), str(config.get("role") or "").strip()]
+        words = [word for word in words if word]
+        if not words:
             return items, None
-        return [], "这个专业和岗位暂时没有公开的实习岗位。"
+        matched = [item for item in items if any(word.casefold() in _page_text(item) for word in words)]
+        if not matched:
+            return [], "这些岗位没有写上这个专业或岗位。"
+        if len(matched) < len(items):
+            return matched, "标题里没有这个专业或岗位的，没有留下。"
+        return matched, None
     if not _web_query(source):
         return items, None
     if config.get("kind") == "web":
