@@ -20,6 +20,7 @@ from app.ai.assistant import (
     resolve_action,
     test_model_connection,
 )
+from app.ai.placement import apply_placement, placement_view, reply_for_file
 from app.information import (
     add_calendar_candidate,
     add_site_source,
@@ -37,7 +38,7 @@ from app.information import (
     to_source_out,
     update_source,
 )
-from app.models import InformationItem, InformationSource
+from app.models import Conversation, InformationItem, InformationSource
 from app.files.service import (
     confirm_import,
     delete_document,
@@ -78,6 +79,8 @@ from app.schemas import (
     MessageIn,
     MessageList,
     MessageOut,
+    PlacementDecision,
+    PlacementOut,
     ModelKeyIn,
     ModelStatusOut,
     ModelTestOut,
@@ -592,6 +595,7 @@ def _message_out(row) -> MessageOut:
             sources.append(SourceRef(source_type=source_type, source_id=source_id, title=title, url=url))
     rejected_raw = raw.get("rejected_tools")
     rejected = [item for item in rejected_raw if isinstance(item, str)] if isinstance(rejected_raw, list) else []
+    view = placement_view(row)
     return MessageOut(
         id=row.id,
         role=row.role,
@@ -599,6 +603,21 @@ def _message_out(row) -> MessageOut:
         created_at=row.created_at,
         sources=sources,
         rejected_tools=rejected,
+        placement=PlacementOut.model_validate(view) if view else None,
+    )
+
+
+def _assistant_reply(result: dict) -> AssistantReply:
+    raw = result.get("placement")
+    return AssistantReply(
+        conversation_id=result["conversation_id"],
+        message_id=result["message_id"],
+        answer=result["answer"],
+        sources=[SourceRef(**item) for item in result["sources"]],
+        confirmations=[_confirmation(row) for row in result["confirmations"]],
+        rejected_tools=result["rejected_tools"],
+        available=result["available"],
+        placement=PlacementOut.model_validate(raw) if isinstance(raw, dict) else None,
     )
 
 
@@ -688,16 +707,27 @@ def read_conversation_messages(conversation_id: str, db: Session = Depends(get_d
 
 @router.post("/conversations/{conversation_id}/messages", response_model=AssistantReply)
 def send_conversation_message(conversation_id: str, payload: MessageIn, db: Session = Depends(get_db)) -> AssistantReply:
-    result = post_message(db, conversation_id, payload.content)
-    return AssistantReply(
-        conversation_id=result["conversation_id"],
-        message_id=result["message_id"],
-        answer=result["answer"],
-        sources=[SourceRef(**item) for item in result["sources"]],
-        confirmations=[_confirmation(row) for row in result["confirmations"]],
-        rejected_tools=result["rejected_tools"],
-        available=result["available"],
-    )
+    return _assistant_reply(post_message(db, conversation_id, payload.content))
+
+
+@router.post("/conversations/{conversation_id}/attachments", response_model=AssistantReply)
+async def send_conversation_attachment(
+    conversation_id: str,
+    request: Request,
+    file: UploadFile = File(...),
+    content: str = Form(""),
+    db: Session = Depends(get_db),
+) -> AssistantReply:
+    conversation = db.get(Conversation, conversation_id)
+    if conversation is None:
+        raise ApiError(404, "not_found", "没有这个对话")
+    data = await file.read()
+    return _assistant_reply(reply_for_file(db, request.app.state.settings, conversation, content, file.filename or "", data))
+
+
+@router.post("/assistant/placements/{message_id}", response_model=AssistantReply)
+def decide_placement(message_id: str, payload: PlacementDecision, db: Session = Depends(get_db)) -> AssistantReply:
+    return _assistant_reply(apply_placement(db, message_id, payload.choice, payload.choices))
 
 
 @router.post("/assistant/confirmations/{action_id}", response_model=ConfirmationOut)

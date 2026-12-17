@@ -15,6 +15,7 @@ from app.ai.provider import ProviderError, chat_completion, message_content
 from app.ai.secrets import key_is_set, model_key, set_model_key
 from app.adapters.feed import FeedError, parse_feed
 from app.adapters.http_source import FetchError, http_get, web_search_url
+from app.ai.placement import reply_for_text
 from app.errors import ApiError
 from app.information import add_calendar_candidate, set_feedback
 from app.models import (
@@ -138,7 +139,11 @@ def post_message(db: Session, conversation_id: str, content: str, transport=None
             "confirmations": [],
             "rejected_tools": [],
             "available": True,
+            "placement": None,
         }
+    placed = reply_for_text(db, conversation, text)
+    if placed is not None:
+        return placed
     facts = collect_facts(db, text)
     settings = read_settings(db)
     key = model_key()

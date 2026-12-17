@@ -1,7 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, Tray, type OpenDialogOptions } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const isolatedData = process.env.LIFEOS_USER_DATA
@@ -182,6 +182,37 @@ function createTray(): void {
   tray.on('click', () => showWindow())
 }
 
+const BACKGROUND_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+const BACKGROUND_LIMIT = 8 * 1024 * 1024
+
+let wakingWindow = false
+
+function wakeWindow(win: BrowserWindow | null): void {
+  if (wakingWindow || !win || win.isDestroyed() || process.platform !== 'darwin' || win.isFullScreen()) return
+  wakingWindow = true
+  const bounds = win.getBounds()
+  win.setBounds({ ...bounds, height: bounds.height + 1 })
+  setTimeout(() => {
+    wakingWindow = false
+    if (!win.isDestroyed() && !win.isFullScreen()) win.setBounds(bounds)
+  }, 40)
+}
+
+async function readPickedImage(filePath: string): Promise<{ name: string; type: string; bytes: Buffer } | { error: string }> {
+  const type = BACKGROUND_TYPES[path.extname(filePath).toLowerCase()]
+  if (!type) return { error: '只接受 PNG、JPG、WEBP 和 GIF' }
+  const info = await stat(filePath)
+  if (!info.isFile() || info.size === 0) return { error: '图片是空的' }
+  if (info.size > BACKGROUND_LIMIT) return { error: '图片超过 8 MB' }
+  return { name: path.basename(filePath), type, bytes: await readFile(filePath) }
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -200,6 +231,9 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
+  if (process.platform === 'darwin') {
+    mainWindow.on('focus', () => wakeWindow(mainWindow))
+  }
   mainWindow.on('close', (event) => {
     if (quitting) return
     event.preventDefault()
@@ -334,6 +368,19 @@ if (!gotLock) {
   ipcMain.handle('lifeos:get-data-dir', () => {
     if (!dataDir) throw new Error('数据目录还没有准备好')
     return dataDir
+  })
+
+  ipcMain.handle('lifeos:pick-background', async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender)
+    const options: OpenDialogOptions = {
+      title: '选择背景图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+    }
+    const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+    wakeWindow(parent)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return readPickedImage(result.filePaths[0])
   })
 
   ipcMain.handle('lifeos:has-model-key', async () => {

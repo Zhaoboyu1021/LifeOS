@@ -185,7 +185,7 @@ def list_occurrences(
     return items
 
 
-def create_event(db: Session, payload: EventIn, *, dedup_key: str | None = None) -> EventMutation:
+def create_event(db: Session, payload: EventIn, *, dedup_key: str | None = None, sync_system: bool = True) -> EventMutation:
     event = CalendarEvent(
         id=str(uuid4()),
         profile_id=_profile_id(db),
@@ -203,15 +203,19 @@ def create_event(db: Session, payload: EventIn, *, dedup_key: str | None = None)
     sync_event_reminder(db, event)
     db.commit()
     db.refresh(event)
+    if not sync_system:
+        return _without_system_sync(db, event)
     return _mutation(db, event)
 
 
-def update_event(db: Session, event_id: str, payload: EventIn) -> EventMutation:
+def update_event(db: Session, event_id: str, payload: EventIn, *, sync_system: bool = True) -> EventMutation:
     event = _require(db, event_id)
     _apply(event, payload)
     sync_event_reminder(db, event)
     db.commit()
     db.refresh(event)
+    if not sync_system:
+        return _without_system_sync(db, event)
     return _mutation(db, event)
 
 
@@ -236,6 +240,11 @@ def confirm_event(db: Session, event_id: str) -> EventMutation:
     db.commit()
     db.refresh(event)
     return _mutation(db, event)
+
+
+def _without_system_sync(db: Session, event: CalendarEvent) -> EventMutation:
+    conflicts = find_conflicts(db, event.start_at, event.end_at, event.recurrence_rule, event.id)
+    return EventMutation(event=to_event_out(event), conflicts=conflicts, sync_error=None)
 
 
 def _mutation(db: Session, event: CalendarEvent) -> EventMutation:

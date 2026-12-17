@@ -20,6 +20,7 @@ import type {
   Confirmation,
   ConversationMessage,
   ModelStatus,
+  PlacementChoice,
 } from '@/types'
 
 export class ApiError extends Error {
@@ -379,6 +380,30 @@ export function sendAssistantMessage(session: Session, conversationId: string, c
   return apiRequest<AssistantReply>(session, `/api/v1/conversations/${conversationId}/messages`, {
     method: 'POST',
     body: JSON.stringify({ content }),
+  })
+}
+
+export async function sendAssistantAttachment(session: Session, conversationId: string, content: string, file: File) {
+  const body = new FormData()
+  body.append('content', content)
+  body.append('file', file)
+  const response = await fetch(`${session.baseUrl}/api/v1/conversations/${conversationId}/attachments`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.token}` },
+    body,
+  })
+  if (!response.ok) throw await errorFrom(response)
+  return (await response.json()) as AssistantReply
+}
+
+export function decidePlacement(
+  session: Session,
+  messageId: string,
+  selection: { choice?: PlacementChoice['id']; choices?: Array<'calendar' | 'todo'> },
+) {
+  return apiRequest<AssistantReply>(session, `/api/v1/assistant/placements/${messageId}`, {
+    method: 'POST',
+    body: JSON.stringify(selection),
   })
 }
 

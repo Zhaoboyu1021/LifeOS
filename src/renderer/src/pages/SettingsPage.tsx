@@ -245,7 +245,7 @@ export function SettingsPage({
       <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">关于</h2>
         <p className="mt-2 text-[13px] leading-6 text-muted-foreground">
-          LifeOS 1.3.1。本地优先的个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
+          LifeOS 1.4.0。本地优先的个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
         </p>
         <DataDirectory />
       </section>
@@ -815,7 +815,43 @@ function BackgroundChooser({
   onClear: () => void
 }) {
   const [localError, setLocalError] = useState<string | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const shown = localError ?? error
+  const nativePicker = typeof window.lifeos?.pickBackground === 'function'
+
+  function acceptFile(file: File) {
+    if (file.size === 0) {
+      setLocalError('图片是空的')
+      return
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setLocalError('图片超过 8 MB')
+      return
+    }
+    if (file.type && !backgroundTypes.has(file.type)) {
+      setLocalError('只接受 PNG、JPG、WEBP 和 GIF')
+      return
+    }
+    setLocalError(null)
+    onFile(file)
+  }
+
+  async function chooseFile() {
+    if (!window.lifeos?.pickBackground) {
+      inputRef.current?.click()
+      return
+    }
+    const picked = await window.lifeos.pickBackground()
+    if (!picked) return
+    if ('error' in picked) {
+      setLocalError(picked.error)
+      return
+    }
+    const bytes = new Uint8Array(picked.bytes.byteLength)
+    bytes.set(picked.bytes)
+    acceptFile(new File([bytes], picked.name, { type: picked.type }))
+  }
+
   return (
     <div className="mt-4 border-t border-border pt-3">
       <h3 className="text-[13px] font-medium">背景</h3>
@@ -830,8 +866,17 @@ function BackgroundChooser({
         <p className="mt-3 text-[13px] text-muted-foreground">还没有自定义背景。</p>
       )}
       <div className="mt-3 flex flex-wrap gap-2">
-        <label className="inline-flex h-8 cursor-pointer items-center rounded-full bg-primary px-3 text-[13px] text-primary-foreground">
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => void chooseFile()}
+          className="inline-flex h-8 cursor-pointer items-center rounded-full bg-primary px-3 text-[13px] text-primary-foreground disabled:opacity-40"
+        >
+          {pending ? '正在保存背景' : '上传图片'}
+        </button>
+        {nativePicker ? null : (
           <input
+            ref={inputRef}
             type="file"
             accept="image/png,image/jpeg,image/webp,image/gif"
             aria-label="上传背景图片"
@@ -841,24 +886,10 @@ function BackgroundChooser({
               const file = event.target.files?.[0]
               event.target.value = ''
               if (!file) return
-              if (file.size === 0) {
-                setLocalError('图片是空的')
-                return
-              }
-              if (file.size > 8 * 1024 * 1024) {
-                setLocalError('图片超过 8 MB')
-                return
-              }
-              if (file.type && !backgroundTypes.has(file.type)) {
-                setLocalError('只接受 PNG、JPG、WEBP 和 GIF')
-                return
-              }
-              setLocalError(null)
-              onFile(file)
+              acceptFile(file)
             }}
           />
-          {pending ? '正在保存背景' : '上传图片'}
-        </label>
+        )}
         {background ? (
           <button type="button" disabled={pending} onClick={onClear} className="h-8 rounded-full bg-muted px-3 text-[13px] disabled:opacity-40">
             恢复默认

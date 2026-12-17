@@ -565,6 +565,29 @@ class MessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
 
 
+class PlacementChoice(BaseModel):
+    id: Literal["calendar", "todo", "morning", "afternoon", "sync", "skip"]
+    label: str
+
+
+class PlacementOut(BaseModel):
+    message_id: str
+    summary: str
+    choices: list[PlacementChoice]
+    multiple: bool = False
+
+
+class PlacementDecision(BaseModel):
+    choice: Literal["calendar", "todo", "morning", "afternoon", "sync", "skip"] | None = None
+    choices: list[Literal["calendar", "todo"]] = []
+
+    @model_validator(mode="after")
+    def has_selection(self) -> PlacementDecision:
+        if self.choice is None and not self.choices:
+            raise ValueError("请选择一个选项")
+        return self
+
+
 class MessageOut(BaseModel):
     id: str
     role: str
@@ -572,6 +595,7 @@ class MessageOut(BaseModel):
     created_at: datetime
     sources: list[SourceRef] = []
     rejected_tools: list[str] = []
+    placement: PlacementOut | None = None
 
 
 class SourceRef(BaseModel):
@@ -601,6 +625,7 @@ class AssistantReply(BaseModel):
     confirmations: list[ConfirmationOut]
     rejected_tools: list[str]
     available: bool
+    placement: PlacementOut | None = None
 
 
 class ConfirmationDecision(BaseModel):

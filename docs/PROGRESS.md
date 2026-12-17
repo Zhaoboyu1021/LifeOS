@@ -1,6 +1,6 @@
 # 开发进度
 
-最后更新：2026-12-16。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.3.1 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)，包含 Apple Silicon 和 Windows 安装包。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
+最后更新：2026-12-17。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.4.0 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.4.0)，包含 Apple Silicon 和 Windows 安装包。1.3.1 仍在 [v1.3.1](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
 
 ## 环境检查
 
@@ -170,6 +170,19 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 
 提交前：前端 23 个测试通过，后端 105 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.2.0` 指向这次提交，macOS 安装包由该标签的构建上传到 Release。Windows 任务仍会在读取中文测试文件时失败，这次也不发布 Windows 安装包。
 
+## 1.4.0 相对 1.3.1
+
+数据目录和数据库迁移版本没有变。1.3.1 的备份可以导入 1.4.0。Mac 和 Windows 使用同一套功能。图片识别仍是 macOS 用系统 Vision、Windows 用安装包里的中文小模型。写入系统日历仍只有 macOS 能做。
+
+- 把考试表、课表或截图拖进秘书，并说明放进日历或待办，秘书会先在本机识别，再按选定写入。文件不发给模型。
+- 带日期的一句话，例如「下周一 15:00 开会」或「下周2晚上6点到8点35，数据结构课划重点」，会先问写入日历、待办，或两个都写。选定就是确认，不再问第二次。周、星期、礼拜，以及周1到周7，按同一种方式计算日期。
+- 时间范围会从标题里拿掉，并记下结束时间。只说「3点」、没有上午或下午时，先问早上还是下午。
+- 写入 LifeOS 日历之后，再问要不要同步到系统日历。同意才写。Windows 上同意后会说明当前系统还不能写入系统日历，LifeOS 里的日程仍保留。
+- 侧栏和秘书面板可以拖动调整宽度。
+- 选择背景图片改用系统文件窗口。取消选择后窗口不再留黑屏。
+
+提交前：前端 33 个测试通过，后端 119 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.4.0` 指向这次提交。macOS 和 Windows 安装包由该标签的构建上传。
+
 ## 1.3.1 相对 1.2.0
 
 数据目录和数据库迁移版本没有变。1.2.0 的备份可以导入 1.3.1。标签 v1.3.0 的 Windows 测试里，同一行被拆成多段后日期没有写上，这一版把同一行拼回去再解析。不发布 1.3.0 的安装包。
@@ -184,6 +197,16 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 提交前：前端 28 个测试通过，后端 112 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.3.1` 指向这次提交。macOS 和 Windows 安装包由该标签的构建上传。
 
 ## 测试
+
+2026-12-17：「下周2晚上6点到8点35」和「下周二」「下礼拜2」按同一种安排处理，日期是 2026-12-22，时间是 18:00–20:35，不再落到「根据本机数据库」。`test_digit_weekday_is_handled_like_the_written_weekday` 通过。
+
+2026-12-17：秘书收下「下周四早上10点到11点40，人工智能导论课划重点」时，标题是「人工智能导论课划重点」，时间是 10:00–11:40，不再把「到11点40」留在标题里。日历和待办可以一起选。选了日历后先写入 LifeOS，再问要不要同步到系统日历；点「不同步」不会写入系统日历，点「同步到系统日历」才写。`tests/test_assistant.py` 16 个测试通过，其中 `test_morning_range_keeps_the_title_and_asks_before_system_sync` 覆盖这段话。秘书面板 6 个测试通过。主进程和渲染进程类型检查通过。已经写进日历的那一条旧记录没有自动改掉。
+
+2026-12-17：秘书可以收下拖进来的考试表或课表，也可以把「下周一 15:00 开会」先问清要进日历还是待办，选定后再写。文件留在本机识别，不发给模型。没写上午或下午的「3点」会先问。没有日期的「帮我加一条待办：复习高数」仍要模型确认，不会直接写入。`tests/test_assistant.py` 当时 15 个测试通过。秘书面板测试确认拖进「考试.pdf」会显示文件名，txt 会被拒绝。没有在正在运行的窗口里拖过一张真实照片。
+
+2026-12-17：侧栏和秘书面板可以拖动调整宽度。`Workbench.test.tsx` 里 2 个测试通过：侧栏向右拖到 300，秘书向左拖到 420，侧栏拖不过 420。
+
+2026-12-17：取消选择背景图片后，窗口不再停在系统选图框留下的黑屏。设置页 8 个测试通过，其中包括取消后不上传。主进程和渲染进程类型检查通过。
 
 2026-12-16：Windows 图片识别使用 RapidOCR 3.10.1 自带的中文小模型。`test_small_model_reads_an_exam_screenshot` 通过：合成图里的「高等数学」、2026-12-20、09:00–11:00 和 A301 都读出来了。macOS 仍用系统 Vision。中文测试夹具改为按 UTF-8 读取。
 
@@ -244,7 +267,7 @@ Phase 6 追加的检查：
 
 ## 已知限制
 
-- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1 同时发布 Apple Silicon 和 Windows。v1.3.0 不发布安装包。
+- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1 和 1.4.0 同时发布 Apple Silicon 和 Windows。v1.3.0 不发布安装包。
 - macOS 包是 ad-hoc 签名，没有 Developer ID 和公证。另一台 Mac 会被 Gatekeeper 拦住。安装包使用 Electron 默认图标。
 - 开机启动选项可以保存，但本机未签名包无法向 macOS 登记登录项，日志出现 `Operation not permitted`。
 - Windows 安装包没有代码签名。图片识别使用包内的中文小模型；macOS 仍用系统 Vision。

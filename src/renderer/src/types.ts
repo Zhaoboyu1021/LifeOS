@@ -304,12 +304,25 @@ export type Confirmation = {
   status: 'pending' | 'confirmed' | 'rejected' | 'expired'
 }
 
+export type PlacementChoice = {
+  id: 'calendar' | 'todo' | 'morning' | 'afternoon' | 'sync' | 'skip'
+  label: string
+}
+
+export type Placement = {
+  message_id: string
+  summary: string
+  choices: PlacementChoice[]
+  multiple?: boolean
+}
+
 export type ConversationMessage = {
   id: string
   role: 'user' | 'assistant'
   content: string
   sources: SourceRef[]
   rejected_tools: string[]
+  placement?: Placement | null
 }
 
 export type AssistantReply = {
@@ -320,6 +333,7 @@ export type AssistantReply = {
   confirmations: Confirmation[]
   rejected_tools: string[]
   available: boolean
+  placement?: Placement | null
 }
 
 declare global {
@@ -331,6 +345,7 @@ declare global {
       hasModelKey: () => Promise<boolean>
       setOpenAtLogin: (enabled: boolean) => Promise<LoginItemState>
       getDataDir: () => Promise<string>
+      pickBackground: () => Promise<{ name: string; type: string; bytes: Uint8Array } | { error: string } | null>
     }
   }
 }

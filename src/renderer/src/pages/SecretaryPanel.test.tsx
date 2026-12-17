@@ -193,4 +193,97 @@ describe('秘书', () => {
     fireEvent.click(screen.getByRole('button', { name: '考研' }))
     expect(await screen.findByText('考研')).toBeTruthy()
   })
+
+  it('拖进考试表后显示文件名，别的类型会说明不能收', async () => {
+    vi.stubGlobal('fetch', vi.fn(secretaryFetch))
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    const form = await screen.findByRole('form', { name: '把文件拖给秘书' })
+    fireEvent.drop(form, { dataTransfer: { files: [new File(['%PDF'], '考试.pdf', { type: 'application/pdf' })] } })
+    expect(await screen.findByText('考试.pdf')).toBeTruthy()
+    fireEvent.drop(form, { dataTransfer: { files: [new File(['hi'], '笔记.txt', { type: 'text/plain' })] } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('只接受 PDF、PNG、JPG 和 xlsx')
+  })
+
+  it('日历和待办可以一起选，确定后才询问系统日历', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/v1/model/status')) {
+          return new Response(JSON.stringify({ configured: true, base_url: 'https://example.com/v1', model: 'demo', key_saved: true }), {
+            status: 200,
+          })
+        }
+        if (url.endsWith('/api/v1/conversations') && init?.method !== 'POST') {
+          return new Response(
+            JSON.stringify({ items: [{ id: 'c1', title: '开会', created_at: '2026-12-17T00:00:00Z', updated_at: '2026-12-17T00:00:00Z' }] }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/assistant/placements/') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as { choices?: string[] }
+          if (!body.choices?.includes('calendar') || !body.choices?.includes('todo')) {
+            return new Response(JSON.stringify({ error: { message: '没有同时选中' } }), { status: 422 })
+          }
+          return new Response(
+            JSON.stringify({
+              conversation_id: 'c1',
+              message_id: 'a1',
+              answer: '已写入日历：开会，2026-12-21 15:00。已写入待办：开会，2026-12-21 15:00。要同步到系统日历吗？',
+              sources: [],
+              confirmations: [],
+              rejected_tools: [],
+              available: true,
+              placement: {
+                message_id: 'a1',
+                summary: '要同步到系统日历吗？',
+                multiple: false,
+                choices: [
+                  { id: 'sync', label: '同步到系统日历' },
+                  { id: 'skip', label: '不同步' },
+                ],
+              },
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                { id: 'u1', role: 'user', content: '下周一15:00开会', sources: [], rejected_tools: [] },
+                {
+                  id: 'a1',
+                  role: 'assistant',
+                  content: '「开会」是 2026-12-21 15:00。要写入日历还是待办？',
+                  sources: [],
+                  rejected_tools: [],
+                  placement: {
+                    message_id: 'a1',
+                    summary: '「开会」是 2026-12-21 15:00。可以写入日历、待办，或两个都写。',
+                    multiple: true,
+                    choices: [
+                      { id: 'calendar', label: '写入日历' },
+                      { id: 'todo', label: '写入待办' },
+                    ],
+                  },
+                },
+              ],
+              confirmations: [],
+            }),
+            { status: 200 },
+          )
+        }
+        return secretaryFetch(input, init)
+      }),
+    )
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    expect(await screen.findByRole('button', { name: '确定' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '写入日历' }))
+    fireEvent.click(screen.getByRole('button', { name: '写入待办' }))
+    fireEvent.click(screen.getByRole('button', { name: '确定' }))
+    expect(await screen.findByRole('button', { name: '同步到系统日历' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '不同步' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '确定' })).toBeNull()
+  })
 })

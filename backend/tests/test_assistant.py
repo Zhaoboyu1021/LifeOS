@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote
 
 import pytest
@@ -401,3 +401,241 @@ def test_daily_briefing_uses_saved_rows_only(client: TestClient, settings: Setti
     assert logs[-1]["status"] == "ok"
     assert KEY not in (logs[-1]["message"] or "")
     assert KEY.encode() not in _database_bytes(settings)
+
+
+def _freeze_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.ai.placement._today", lambda: date(2026, 12, 17))
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("安排写入不应该请求模型")
+
+    monkeypatch.setattr("app.ai.assistant.chat_completion", fail)
+
+
+def _local(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone()
+
+
+def test_meeting_without_a_destination_asks_before_writing(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_today(monkeypatch)
+    conversation_id = _conversation(client)
+    asked = client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=auth_headers(),
+        json={"content": "下周一15:00开会"},
+    )
+    assert asked.status_code == 200, asked.text
+    body = asked.json()
+    assert body["placement"]["choices"] == [
+        {"id": "calendar", "label": "写入日历"},
+        {"id": "todo", "label": "写入待办"},
+    ]
+    assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
+    assert client.get("/api/v1/todos", headers=auth_headers()).json()["items"] == []
+    chosen = client.post(
+        f"/api/v1/assistant/placements/{body['message_id']}",
+        headers=auth_headers(),
+        json={"choices": ["calendar", "todo"]},
+    )
+    assert chosen.status_code == 200, chosen.text
+    assert "已写入日历" in chosen.json()["answer"]
+    assert "已写入待办" in chosen.json()["answer"]
+    assert [item["id"] for item in chosen.json()["placement"]["choices"]] == ["sync", "skip"]
+    events = client.get("/api/v1/events", headers=auth_headers()).json()["items"]
+    assert len(events) == 1
+    assert events[0]["title"] == "开会"
+    start = _local(events[0]["start_at"])
+    assert start.date().isoformat() == "2026-12-21"
+    assert start.hour == 15
+    assert start.minute == 0
+    assert len(client.get("/api/v1/todos", headers=auth_headers()).json()["items"]) == 1
+    skipped = client.post(
+        f"/api/v1/assistant/placements/{body['message_id']}",
+        headers=auth_headers(),
+        json={"choice": "skip"},
+    )
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["placement"] is None
+    assert "没有写入系统日历" in skipped.json()["answer"]
+    again = client.post(
+        f"/api/v1/assistant/placements/{body['message_id']}",
+        headers=auth_headers(),
+        json={"choice": "sync"},
+    )
+    assert again.status_code == 409, again.text
+
+
+def test_morning_range_keeps_the_title_and_asks_before_system_sync(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.system_calendar import CalendarSync, use_writer
+
+    class MemoryCalendar:
+        def __init__(self) -> None:
+            self.events: dict[str, CalendarSync] = {}
+
+        def upsert(self, record: CalendarSync) -> None:
+            self.events[record.event_id] = record
+
+        def delete(self, event_id: str) -> None:
+            self.events.pop(event_id, None)
+
+        def remove_all(self) -> None:
+            self.events.clear()
+
+        def replace(self, records: list[CalendarSync]) -> None:
+            self.events = {record.event_id: record for record in records}
+
+    _freeze_today(monkeypatch)
+    calendar = MemoryCalendar()
+    use_writer(calendar)
+    conversation_id = _conversation(client)
+    asked = client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=auth_headers(),
+        json={"content": "下周四早上10点到11点40，人工智能导论课划重点"},
+    )
+    assert asked.status_code == 200, asked.text
+    assert "人工智能导论课划重点" in asked.json()["answer"]
+    assert "10:00–11:40" in asked.json()["answer"]
+    assert "到11点40" not in asked.json()["answer"]
+    assert asked.json()["placement"]["multiple"] is True
+    assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
+    chosen = client.post(
+        f"/api/v1/assistant/placements/{asked.json()['message_id']}",
+        headers=auth_headers(),
+        json={"choices": ["calendar"]},
+    )
+    assert chosen.status_code == 200, chosen.text
+    assert "要同步到系统日历吗" in chosen.json()["answer"]
+    assert calendar.events == {}
+    event = client.get("/api/v1/events", headers=auth_headers()).json()["items"][0]
+    assert event["title"] == "人工智能导论课划重点"
+    start = _local(event["start_at"])
+    end = _local(event["end_at"])
+    assert start.date().isoformat() == "2026-12-24"
+    assert (start.hour, start.minute) == (10, 0)
+    assert (end.hour, end.minute) == (11, 40)
+    synced = client.post(
+        f"/api/v1/assistant/placements/{asked.json()['message_id']}",
+        headers=auth_headers(),
+        json={"choice": "sync"},
+    )
+    assert synced.status_code == 200, synced.text
+    assert "已同步到系统日历" in synced.json()["answer"]
+    assert [record.title for record in calendar.events.values()] == ["人工智能导论课划重点"]
+
+
+def test_digit_weekday_is_handled_like_the_written_weekday(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_today(monkeypatch)
+    for content in (
+        "下周2晚上6点到8点35，数据结构课划重点",
+        "下个星期二晚上6点到8点35，数据结构课划重点",
+        "下礼拜2晚上6点到8点35，数据结构课划重点",
+    ):
+        body = _ask(client, content)
+        assert "根据本机数据库" not in body["answer"]
+        assert "数据结构课划重点" in body["answer"]
+        assert "2026-12-22" in body["answer"]
+        assert "18:00–20:35" in body["answer"]
+        assert body["placement"]["multiple"] is True
+        assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
+
+
+def test_named_todo_is_written_without_asking(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_today(monkeypatch)
+    body = _ask(client, "下周一15:00开会，放进待办")
+    assert body["placement"] is None
+    assert "已写入待办" in body["answer"]
+    todos = client.get("/api/v1/todos", headers=auth_headers()).json()["items"]
+    assert len(todos) == 1
+    assert todos[0]["title"] == "开会"
+    due = _local(todos[0]["due_at"])
+    assert due.date().isoformat() == "2026-12-21"
+    assert due.hour == 15
+    assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
+
+
+def test_bare_hour_asks_morning_or_afternoon(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_today(monkeypatch)
+    conversation_id = _conversation(client)
+    asked = client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=auth_headers(),
+        json={"content": "下周一3点开会"},
+    )
+    assert asked.status_code == 200, asked.text
+    assert [item["id"] for item in asked.json()["placement"]["choices"]] == ["morning", "afternoon"]
+    assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
+    period = client.post(
+        f"/api/v1/assistant/placements/{asked.json()['message_id']}",
+        headers=auth_headers(),
+        json={"choice": "afternoon"},
+    )
+    assert period.status_code == 200, period.text
+    assert [item["id"] for item in period.json()["placement"]["choices"]] == ["calendar", "todo"]
+    assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
+    chosen = client.post(
+        f"/api/v1/assistant/placements/{asked.json()['message_id']}",
+        headers=auth_headers(),
+        json={"choice": "calendar"},
+    )
+    assert chosen.status_code == 200, chosen.text
+    start = _local(client.get("/api/v1/events", headers=auth_headers()).json()["items"][0]["start_at"])
+    assert start.date().isoformat() == "2026-12-21"
+    assert start.hour == 15
+
+
+def test_exam_file_with_calendar_instruction_is_imported(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pymupdf
+
+    _freeze_today(monkeypatch)
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text(
+        pymupdf.Point(72, 80),
+        "2026年12月20日 09:00-11:00 高等数学 期末考试 地点：A301",
+        fontname="china-s",
+        fontsize=12,
+    )
+    payload = document.tobytes()
+    document.close()
+    conversation_id = _conversation(client)
+    sent = client.post(
+        f"/api/v1/conversations/{conversation_id}/attachments",
+        headers=auth_headers(),
+        files={"file": ("考试.pdf", payload, "application/pdf")},
+        data={"content": "放进日历"},
+    )
+    assert sent.status_code == 200, sent.text
+    assert "已写入日历" in sent.json()["answer"]
+    assert "高等数学" in sent.json()["answer"]
+    events = client.get("/api/v1/events", headers=auth_headers()).json()["items"]
+    assert any(item["title"] == "高等数学" for item in events)
+    matched = next(item for item in events if item["title"] == "高等数学")
+    start = _local(matched["start_at"])
+    assert start.date().isoformat() == "2026-12-20"
+    assert start.hour == 9
+
+
+def test_unreadable_file_writes_nothing(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pymupdf
+
+    _freeze_today(monkeypatch)
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text(pymupdf.Point(72, 80), "你好", fontname="china-s", fontsize=12)
+    payload = document.tobytes()
+    document.close()
+    conversation_id = _conversation(client)
+    sent = client.post(
+        f"/api/v1/conversations/{conversation_id}/attachments",
+        headers=auth_headers(),
+        files={"file": ("备注.pdf", payload, "application/pdf")},
+        data={"content": "放进日历"},
+    )
+    assert sent.status_code == 200, sent.text
+    assert "没有写入" in sent.json()["answer"]
+    assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
+    assert client.get("/api/v1/todos", headers=auth_headers()).json()["items"] == []

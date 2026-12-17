@@ -283,4 +283,57 @@ describe('设置页数据', () => {
     fireEvent.click(screen.getByRole('button', { name: '恢复默认' }))
     expect(onClearBackground).toHaveBeenCalledOnce()
   })
+
+  it('取消选择背景后不上传，上传按钮还在', async () => {
+    const onBackgroundFile = vi.fn()
+    const pickBackground = vi.fn(async () => null)
+    window.lifeos = {
+      getSession: async () => ({ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }),
+      saveModelKey: async () => ({ saved: true }),
+      clearModelKey: async () => ({ saved: false }),
+      hasModelKey: async () => false,
+      setOpenAtLogin: async () => ({ applied: false, openAtLogin: false, status: 'ok' }),
+      getDataDir: async () => '/tmp/lifeos',
+      pickBackground,
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPage
+          session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+          theme="system"
+          windowClose="tray"
+          openAtLogin={false}
+          loginState={null}
+          systemCalendar={false}
+          systemCalendarError={null}
+          background={false}
+          backgroundUrl={null}
+          recognition={{ mode: 'local', base_url: null, model: null }}
+          pending={false}
+          error={null}
+          onTheme={() => undefined}
+          onWindowClose={() => undefined}
+          onOpenAtLogin={() => undefined}
+          onSystemCalendar={() => undefined}
+          onBackgroundFile={onBackgroundFile}
+          onClearBackground={() => undefined}
+          onRecognition={() => undefined}
+        />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '上传图片' }))
+    await vi.waitFor(() => expect(pickBackground).toHaveBeenCalledOnce())
+    expect(onBackgroundFile).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '上传图片' })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    delete window.lifeos
+  })
 })

@@ -1,9 +1,9 @@
 import { BookOpen, Calendar, CalendarDays, ListTodo, Newspaper, PanelLeft, ScanText, Settings, Trophy } from 'lucide-react'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
 import { SecretaryPanel } from '@/pages/SecretaryPanel'
-import { useUiStore } from '@/store'
+import { SECRETARY_MAX, SECRETARY_MIN, SIDEBAR_MAX, SIDEBAR_MIN, useUiStore } from '@/store'
 import type { LifeOsSession, SidebarModule } from '@/types'
 
 export type PageId = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'documents' | 'settings'
@@ -49,6 +49,10 @@ export function Workbench({
   const setCollapsed = useUiStore((state) => state.setCollapsed)
   const secretaryOpen = useUiStore((state) => state.secretaryOpen)
   const setSecretaryOpen = useUiStore((state) => state.setSecretaryOpen)
+  const sidebarWidth = useUiStore((state) => state.sidebarWidth)
+  const setSidebarWidth = useUiStore((state) => state.setSidebarWidth)
+  const secretaryWidth = useUiStore((state) => state.secretaryWidth)
+  const setSecretaryWidth = useUiStore((state) => state.setSecretaryWidth)
 
   useEffect(() => {
     const onResize = () => {
@@ -68,7 +72,8 @@ export function Workbench({
     <div className={cn('flex h-full', !backgroundUrl && 'bg-background')} style={wallpaper}>
       <nav
         aria-label="主导航"
-        className={cn('flex shrink-0 flex-col', backgroundUrl ? 'bg-sidebar/80' : 'bg-sidebar', collapsed ? 'w-14' : 'w-60')}
+        style={{ width: collapsed ? 56 : sidebarWidth }}
+        className={cn('flex shrink-0 flex-col', backgroundUrl ? 'bg-sidebar/80' : 'bg-sidebar')}
       >
         <div className={cn('flex h-12 items-center px-4', collapsed && 'justify-center px-0')}>
           {collapsed ? (
@@ -110,6 +115,16 @@ export function Workbench({
           {collapsed ? <span className="sr-only">展开侧栏</span> : '收起侧栏'}
         </button>
       </nav>
+      {collapsed ? null : (
+        <ResizeHandle
+          label="调整侧栏宽度"
+          value={sidebarWidth}
+          min={SIDEBAR_MIN}
+          max={SIDEBAR_MAX}
+          sign={1}
+          onChange={setSidebarWidth}
+        />
+      )}
       <div className="relative flex min-w-0 flex-1 flex-col">
         {backgroundUrl ? (
           <div
@@ -130,9 +145,78 @@ export function Workbench({
         </header>
         <div className="relative flex min-h-0 flex-1">
           <div className="min-w-0 flex-1">{children}</div>
-          {secretaryOpen ? <SecretaryPanel session={session} /> : null}
+          {secretaryOpen ? (
+            <>
+              <ResizeHandle
+                label="调整秘书宽度"
+                value={secretaryWidth}
+                min={SECRETARY_MIN}
+                max={SECRETARY_MAX}
+                sign={-1}
+                onChange={setSecretaryWidth}
+              />
+              <div className="flex h-full shrink-0" style={{ width: secretaryWidth }}>
+                <SecretaryPanel session={session} />
+              </div>
+            </>
+          ) : null}
         </div>
       </div>
+    </div>
+  )
+}
+
+function ResizeHandle({
+  label,
+  value,
+  min,
+  max,
+  sign,
+  onChange,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  sign: 1 | -1
+  onChange: (width: number) => void
+}) {
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const handle = event.currentTarget
+    const startX = event.clientX
+    const start = value
+    if (typeof handle.setPointerCapture === 'function') handle.setPointerCapture(event.pointerId)
+    const move = (pointer: PointerEvent) => onChange(start + (pointer.clientX - startX) * sign)
+    const end = () => {
+      handle.removeEventListener('pointermove', move)
+      handle.removeEventListener('pointerup', end)
+      handle.removeEventListener('pointercancel', end)
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', end)
+    handle.addEventListener('pointercancel', end)
+  }
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={value}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onKeyDown={(event) => {
+        const step = event.shiftKey ? 32 : 16
+        if (event.key === 'ArrowRight') onChange(value + step * sign)
+        if (event.key === 'ArrowLeft') onChange(value - step * sign)
+      }}
+      className="group relative z-20 w-1.5 shrink-0 cursor-col-resize touch-none"
+    >
+      <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-black/10 group-hover:w-0.5 group-hover:bg-primary group-focus-visible:bg-primary dark:bg-white/15" />
     </div>
   )
 }

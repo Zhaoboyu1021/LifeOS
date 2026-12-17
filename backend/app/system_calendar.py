@@ -388,6 +388,17 @@ def resync_if_enabled(db: Session) -> None:
     _remember(db, None)
 
 
+def push_one(db: Session, event_id: str) -> str | None:
+    event = db.get(CalendarEvent, event_id)
+    if event is None or event.status != "confirmed":
+        return None
+    try:
+        get_writer().upsert(to_sync(event))
+    except SystemCalendarError as exc:
+        return str(exc)
+    return None
+
+
 def push_event(db: Session, event: CalendarEvent) -> str | None:
     if not is_enabled(db):
         return None

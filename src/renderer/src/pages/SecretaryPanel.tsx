@@ -6,12 +6,14 @@ import {
   ApiError,
   createConversation,
   decideConfirmation,
+  decidePlacement,
   fetchModelStatus,
   loadSecretaryThread,
+  sendAssistantAttachment,
   sendAssistantMessage,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import type { Confirmation, ConversationMessage, LifeOsSession } from '@/types'
+import type { AssistantReply, Confirmation, ConversationMessage, LifeOsSession, Placement, PlacementChoice } from '@/types'
 
 const labels: Record<Confirmation['action_type'], string> = {
   propose_todo: '添加待办',
@@ -26,6 +28,23 @@ type Thread = {
 }
 
 const threadKey = ['secretary-thread'] as const
+const acceptedFile = /\.(pdf|png|jpe?g|xlsx)$/i
+
+type Outgoing = { content: string; file: File | null }
+
+function withReply(messages: ConversationMessage[], next: AssistantReply): ConversationMessage[] {
+  const reply: ConversationMessage = {
+    id: next.message_id,
+    role: 'assistant',
+    content: next.answer,
+    sources: next.sources,
+    rejected_tools: next.rejected_tools,
+    placement: next.placement ?? null,
+  }
+  return messages.some((item) => item.id === reply.id)
+    ? messages.map((item) => (item.id === reply.id ? reply : item))
+    : [...messages, reply]
+}
 
 export function SecretaryPanel({ session }: { session: LifeOsSession }) {
   const queryClient = useQueryClient()
@@ -36,6 +55,8 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
     refetchOnWindowFocus: false,
   })
   const [draft, setDraft] = useState('')
+  const [file, setFile] = useState<File | null>(null)
+  const [dragOver, setDragOver] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const messages = thread.data?.messages ?? []
@@ -46,45 +67,82 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
   }, [messages.length, thread.data?.confirmations.length])
 
   const send = useMutation({
-    mutationFn: async (content: string) => {
+    mutationFn: async ({ content, file: attached }: Outgoing) => {
       const current = queryClient.getQueryData<Thread>(threadKey)
       const id = current?.conversationId ?? (await createConversation(session)).id
-      return sendAssistantMessage(session, id, content)
+      return attached
+        ? sendAssistantAttachment(session, id, content, attached)
+        : sendAssistantMessage(session, id, content)
     },
-    onMutate: (content) => {
+    onMutate: ({ content, file: attached }) => {
       setDraft('')
+      setFile(null)
       setError(null)
       const previous = queryClient.getQueryData<Thread>(threadKey)
+      const shown = content || (attached ? `（附上 ${attached.name}）` : '')
       queryClient.setQueryData<Thread>(threadKey, {
         conversationId: previous?.conversationId ?? null,
         messages: [
           ...(previous?.messages ?? []),
-          { id: `local-${Date.now()}`, role: 'user', content, sources: [], rejected_tools: [] },
+          { id: `local-${Date.now()}`, role: 'user', content: shown, sources: [], rejected_tools: [] },
         ],
         confirmations: previous?.confirmations ?? [],
       })
-      return { previous }
+      return { previous, file: attached }
     },
     onSuccess: (next) => {
-      void queryClient.invalidateQueries({ queryKey: ['documents'] })
+      refreshWritten()
       queryClient.setQueryData<Thread>(threadKey, (current) => ({
         conversationId: next.conversation_id,
-        messages: [
-          ...(current?.messages ?? []),
-          {
-            id: next.message_id,
-            role: 'assistant',
-            content: next.answer,
-            sources: next.sources,
-            rejected_tools: next.rejected_tools,
-          },
-        ],
+        messages: withReply(current?.messages ?? [], next),
         confirmations: next.confirmations,
       }))
     },
     onError: (reason: unknown, _content, context) => {
       if (context?.previous) queryClient.setQueryData(threadKey, context.previous)
+      if (context?.file) setFile(context.file)
       setError(reason instanceof ApiError ? reason.message : '秘书没有完成这次查询')
+    },
+  })
+
+  function takeFile(list: FileList | null) {
+    const next = list?.[0]
+    if (!next) return
+    if (!acceptedFile.test(next.name)) {
+      setError('只接受 PDF、PNG、JPG 和 xlsx')
+      return
+    }
+    setError(null)
+    setFile(next)
+  }
+
+  function refreshWritten() {
+    void queryClient.invalidateQueries({ queryKey: ['documents'] })
+    void queryClient.invalidateQueries({ queryKey: ['today'] })
+    void queryClient.invalidateQueries({ queryKey: ['todos'] })
+    void queryClient.invalidateQueries({ queryKey: ['events'] })
+  }
+
+  const place = useMutation({
+    mutationFn: ({
+      messageId,
+      choice,
+      choices,
+    }: {
+      messageId: string
+      choice?: PlacementChoice['id']
+      choices?: Array<'calendar' | 'todo'>
+    }) => decidePlacement(session, messageId, { choice, choices }),
+    onSuccess: (next) => {
+      refreshWritten()
+      queryClient.setQueryData<Thread>(threadKey, (current) =>
+        current
+          ? { ...current, messages: withReply(current.messages, next), confirmations: next.confirmations }
+          : current,
+      )
+    },
+    onError: (reason: unknown) => {
+      setError(reason instanceof ApiError ? reason.message : '这个选择没有写进去')
     },
   })
 
@@ -106,10 +164,11 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
   })
 
   return (
-    <aside aria-label="秘书" className="flex w-[360px] shrink-0 flex-col border-l border-black/5 bg-sidebar dark:border-white/10">
+    <aside aria-label="秘书" className="flex h-full min-w-0 flex-1 flex-col border-l border-black/5 bg-sidebar dark:border-white/10">
       <div className="px-4 pt-4 pb-2">
         <h2 className="text-[15px] font-semibold tracking-tight">秘书</h2>
         <p className="mt-1 text-[12px] leading-5 text-muted-foreground">可以问今天的考试、竞赛和待办。</p>
+        <p className="mt-1 text-[12px] leading-5 text-muted-foreground">也可以把考试表或课表拖进来，或直接说下周一开会。</p>
         {statusQuery.data?.configured && statusQuery.data.model ? (
           <p className="mt-1 text-[12px] text-muted-foreground">当前模型 {statusQuery.data.model}</p>
         ) : null}
@@ -124,7 +183,12 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
         ) : null}
         {thread.isError ? <p role="alert">对话没有读出来</p> : null}
         {thread.isSuccess && messages.length === 0 ? <p className="text-muted-foreground">还没有对话。</p> : null}
-        <SecretaryTranscript messages={messages} pending={send.isPending} />
+        <SecretaryTranscript
+          messages={messages}
+          pending={send.isPending}
+          placing={place.isPending}
+          onPlace={(messageId, selection) => place.mutate({ messageId, ...selection })}
+        />
         <ConfirmationList
           items={thread.data?.confirmations ?? []}
           pending={decision.isPending}
@@ -133,12 +197,23 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
         {error ? <p role="alert">{error}</p> : null}
       </div>
       <form
-        className="p-3"
+        aria-label="把文件拖给秘书"
+        className={cn('p-3', dragOver && 'bg-muted/60')}
+        onDragOver={(event) => {
+          event.preventDefault()
+          setDragOver(true)
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(event) => {
+          event.preventDefault()
+          setDragOver(false)
+          takeFile(event.dataTransfer.files)
+        }}
         onSubmit={(event) => {
           event.preventDefault()
           const content = draft.trim()
-          if (!content || send.isPending || thread.isLoading) return
-          send.mutate(content)
+          if ((!content && !file) || send.isPending || thread.isLoading) return
+          send.mutate({ content, file })
         }}
       >
         <label className="sr-only" htmlFor="secretary-draft">
@@ -148,14 +223,22 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
           <textarea
             id="secretary-draft"
             value={draft}
-            placeholder="问今天的考试、竞赛或待办"
+            placeholder="说下周一开会，或把文件拖进来"
             onChange={(event) => setDraft(event.target.value)}
             className="h-16 w-full resize-none bg-transparent px-0 py-1 outline-none"
           />
+          {file ? (
+            <p className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="min-w-0 truncate">{file.name}</span>
+              <button type="button" onClick={() => setFile(null)} className="shrink-0 text-muted-foreground">
+                移除
+              </button>
+            </p>
+          ) : null}
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={send.isPending || thread.isLoading || !draft.trim()}
+              disabled={send.isPending || thread.isLoading || (!draft.trim() && !file)}
               className="h-7 rounded-full bg-primary px-3 text-[12px] text-primary-foreground disabled:opacity-40"
             >
               发送
@@ -167,7 +250,17 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
   )
 }
 
-function SecretaryTranscript({ messages, pending }: { messages: ConversationMessage[]; pending: boolean }) {
+function SecretaryTranscript({
+  messages,
+  pending,
+  placing,
+  onPlace,
+}: {
+  messages: ConversationMessage[]
+  pending: boolean
+  placing: boolean
+  onPlace: (messageId: string, selection: { choice?: PlacementChoice['id']; choices?: Array<'calendar' | 'todo'> }) => void
+}) {
   if (messages.length === 0 && !pending) return null
   return (
     <ol className="space-y-3">
@@ -182,6 +275,13 @@ function SecretaryTranscript({ messages, pending }: { messages: ConversationMess
                 {item.content}
               </p>
               <ReferenceLinks sources={item.sources} />
+              {item.placement && item.placement.choices.length > 0 ? (
+                <PlacementChoices
+                  placement={item.placement}
+                  placing={placing}
+                  onPlace={(selection) => onPlace(item.placement?.message_id ?? item.id, selection)}
+                />
+              ) : null}
               {item.rejected_tools.length > 0 ? <p>已拒绝：{item.rejected_tools.join('、')}</p> : null}
             </div>
           </li>
@@ -194,6 +294,71 @@ function SecretaryTranscript({ messages, pending }: { messages: ConversationMess
         </li>
       ) : null}
     </ol>
+  )
+}
+
+function PlacementChoices({
+  placement,
+  placing,
+  onPlace,
+}: {
+  placement: Placement
+  placing: boolean
+  onPlace: (selection: { choice?: PlacementChoice['id']; choices?: Array<'calendar' | 'todo'> }) => void
+}) {
+  const [picked, setPicked] = useState<Array<'calendar' | 'todo'>>([])
+  if (placement.multiple) {
+    return (
+      <div className="mt-2 flex flex-wrap gap-2">
+        {placement.choices.map((choice) => {
+          const selected = picked.includes(choice.id as 'calendar' | 'todo')
+          return (
+            <button
+              key={choice.id}
+              type="button"
+              aria-pressed={selected}
+              disabled={placing}
+              onClick={() =>
+                setPicked((current) =>
+                  current.includes(choice.id as 'calendar' | 'todo')
+                    ? current.filter((item) => item !== choice.id)
+                    : [...current, choice.id as 'calendar' | 'todo'],
+                )
+              }
+              className={cn(
+                'h-7 rounded-full px-3 text-[12px] disabled:opacity-40',
+                selected ? 'bg-primary text-primary-foreground' : 'bg-muted',
+              )}
+            >
+              {choice.label}
+            </button>
+          )
+        })}
+        <button
+          type="button"
+          disabled={placing || picked.length === 0}
+          onClick={() => onPlace({ choices: picked })}
+          className="h-7 rounded-full bg-primary px-3 text-[12px] text-primary-foreground disabled:opacity-40"
+        >
+          确定
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {placement.choices.map((choice) => (
+        <button
+          key={choice.id}
+          type="button"
+          disabled={placing}
+          onClick={() => onPlace({ choice: choice.id })}
+          className="h-7 rounded-full bg-primary px-3 text-[12px] text-primary-foreground disabled:opacity-40"
+        >
+          {choice.label}
+        </button>
+      ))}
+    </div>
   )
 }
 

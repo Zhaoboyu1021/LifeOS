@@ -253,7 +253,7 @@ def update_candidate(db: Session, candidate_id: str, payload: ExtractedEventPatc
     return row
 
 
-def confirm_import(db: Session, import_id: str, *, replace: bool = False) -> ImportRecord:
+def confirm_import(db: Session, import_id: str, *, replace: bool = False, sync_system: bool = True) -> ImportRecord:
     record = db.get(ImportRecord, import_id)
     if record is None:
         raise ApiError(404, "not_found", "没有这次导入")
@@ -273,7 +273,7 @@ def confirm_import(db: Session, import_id: str, *, replace: bool = False) -> Imp
         raise ApiError(422, "validation_error", f"这些项目选择了日历，请先填写日期：{names}")
     accepted = 0
     for row in rows:
-        if _write_candidate(db, document, row, replace=replace):
+        if _write_candidate(db, document, row, replace=replace, sync_system=sync_system):
             accepted += 1
     record.status = "confirmed"
     record.accepted_count = accepted
@@ -389,19 +389,19 @@ def delete_document(db: Session, settings: Settings, document_id: str) -> None:
     db.commit()
 
 
-def _write_candidate(db: Session, document: UploadedDocument, row: ExtractedEvent, *, replace: bool) -> bool:
+def _write_candidate(db: Session, document: UploadedDocument, row: ExtractedEvent, *, replace: bool, sync_system: bool = True) -> bool:
     wants_calendar = row.selected and _includes_calendar(row.import_target)
     wants_todo = row.selected and _includes_todo(row.import_target)
     placed = bool(row.calendar_event_id or row.todo_id)
     if placed and not replace:
         if wants_calendar and not row.calendar_event_id:
-            _ensure_calendar(db, document, row, update_existing=False)
+            _ensure_calendar(db, document, row, update_existing=False, sync_system=sync_system)
         if wants_todo and not row.todo_id:
             _ensure_todo(db, row, update_existing=False)
         row.status = "accepted" if row.selected else "rejected"
         return row.selected
     if wants_calendar:
-        _ensure_calendar(db, document, row, update_existing=True)
+        _ensure_calendar(db, document, row, update_existing=True, sync_system=sync_system)
     elif row.calendar_event_id:
         _drop_owned_event(db, row)
     if wants_todo:
@@ -473,7 +473,7 @@ def _worth_keeping(event: CalendarEvent, incoming: str) -> bool:
     return len(_course_name(event.title)) + 1 < len(_course_name(incoming))
 
 
-def _fill_existing(db: Session, event: CalendarEvent, payload: EventIn, *, keep_label: bool) -> None:
+def _fill_existing(db: Session, event: CalendarEvent, payload: EventIn, *, keep_label: bool, sync_system: bool = True) -> None:
     if keep_label and _worth_keeping(event, payload.title):
         changes: dict[str, object] = {"title": event.title, "color": event.color, "origin": event.origin}
         if event.recurrence_rule in RULES and payload.recurrence_rule is None:
@@ -481,16 +481,23 @@ def _fill_existing(db: Session, event: CalendarEvent, payload: EventIn, *, keep_
         payload = payload.model_copy(update=changes)
     elif event.color != DEFAULT_COLORS.get(event.event_type):
         payload = payload.model_copy(update={"color": event.color})
-    update_event(db, event.id, payload)
+    update_event(db, event.id, payload, sync_system=sync_system)
 
 
-def _ensure_calendar(db: Session, document: UploadedDocument, row: ExtractedEvent, *, update_existing: bool) -> None:
+def _ensure_calendar(
+    db: Session,
+    document: UploadedDocument,
+    row: ExtractedEvent,
+    *,
+    update_existing: bool,
+    sync_system: bool = True,
+) -> None:
     payload = _event_payload(document, row)
     owned = _owned_event(db, row)
     matches = _same_day_subjects(db, row)
     preferred = _preferred_label(matches, owned.id if owned is not None else None)
     if preferred is not None:
-        _fill_existing(db, preferred, payload, keep_label=True)
+        _fill_existing(db, preferred, payload, keep_label=True, sync_system=sync_system)
         removed: set[str] = set()
         for extra in matches:
             if extra.id == preferred.id or extra.origin != "document" or extra.id in removed:
@@ -502,14 +509,14 @@ def _ensure_calendar(db: Session, document: UploadedDocument, row: ExtractedEven
         row.calendar_event_id = preferred.id
         return
     if update_existing and owned is not None:
-        _fill_existing(db, owned, payload, keep_label=False)
+        _fill_existing(db, owned, payload, keep_label=False, sync_system=sync_system)
         return
     if row.calendar_event_id and db.get(CalendarEvent, row.calendar_event_id) is not None:
         return
     if row.duplicate_of and db.get(CalendarEvent, row.duplicate_of) is not None:
         row.calendar_event_id = row.duplicate_of
         return
-    created = create_event(db, payload, dedup_key=f"document:{row.id}")
+    created = create_event(db, payload, dedup_key=f"document:{row.id}", sync_system=sync_system)
     row.calendar_event_id = created.event.id
 
 
