@@ -32,6 +32,36 @@ def test_work_identity_hides_research_until_the_user_turns_it_on(client: TestCli
     assert rejected.status_code == 422
 
 
+def test_text_style_defaults_to_the_theme_and_can_be_chosen(client: TestClient) -> None:
+    headers = auth_headers()
+    current = client.get("/api/v1/settings", headers=headers)
+    assert current.status_code == 200
+    assert current.json()["text_color"] is None
+    assert current.json()["text_opacity"] == 100
+
+    saved = client.patch(
+        "/api/v1/settings",
+        headers=headers,
+        json={"text_color": "#111111", "text_opacity": 80},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["text_color"] == "#111111"
+    assert saved.json()["text_opacity"] == 80
+
+    again = client.get("/api/v1/settings", headers=headers)
+    assert again.json()["text_color"] == "#111111"
+    assert again.json()["text_opacity"] == 80
+
+    cleared = client.patch("/api/v1/settings", headers=headers, json={"text_color": ""})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["text_color"] is None
+    assert cleared.json()["text_opacity"] == 80
+
+    rejected = client.patch("/api/v1/settings", headers=headers, json={"text_color": "black", "text_opacity": 5})
+    assert rejected.status_code == 422
+    assert "字体颜色" in rejected.json()["error"]["message"]
+
+
 def test_open_at_login_is_stored_and_defaults_off(client: TestClient) -> None:
     current = client.get("/api/v1/settings", headers=auth_headers())
     assert current.status_code == 200

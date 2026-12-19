@@ -268,6 +268,16 @@ export function createSource(session: Session, body: Omit<SourceRecord, 'id' | '
   return apiRequest<SourceRecord>(session, '/api/v1/sources', { method: 'POST', body: JSON.stringify(body) })
 }
 
+export function saveSignedPage(
+  session: Session,
+  body: { page_url: string; page_title: string; items: { title: string; url: string }[] },
+) {
+  return apiRequest<{ source: SourceRecord; inserted: number; updated: number }>(session, '/api/v1/information/signed-pages', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
 export function addSiteSource(session: Session, url: string, name: string) {
   return apiRequest<SourceRecord>(session, '/api/v1/sources/site', {
     method: 'POST',

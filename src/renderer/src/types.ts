@@ -81,6 +81,8 @@ export type AppSettings = {
   system_calendar: boolean
   system_calendar_error: string | null
   background: boolean
+  text_color: string | null
+  text_opacity: number
   recognition: RecognitionSettings
   modules: SidebarModule[]
 }
@@ -108,6 +110,13 @@ export type InfoCategory =
   | 'policy'
   | 'opensource'
   | 'custom'
+
+export type SignedPageRead = {
+  pageUrl: string
+  pageTitle: string
+  items: { title: string; url: string }[]
+  error: string | null
+}
 
 export type SourceRecord = {
   id: string
@@ -178,6 +187,7 @@ export type PaperRecord = {
   url: string | null
   recommendation_reason: string | null
   arxiv_id: string | null
+  feedback: InformationRecord['feedback']
 }
 
 export type ExtractedCandidate = {
@@ -346,6 +356,27 @@ declare global {
       setOpenAtLogin: (enabled: boolean) => Promise<LoginItemState>
       getDataDir: () => Promise<string>
       pickBackground: () => Promise<{ name: string; type: string; bytes: Uint8Array } | { error: string } | null>
+      setNativeTheme?: (theme: 'system' | 'light' | 'dark') => Promise<{ dark: boolean }>
+      openSignedInWindow?: (url?: string, listUrl?: string) => Promise<void>
+      onSignedPage?: (callback: (payload: SignedPageRead) => void) => () => void
+      takeSignedPage?: () => Promise<SignedPageRead | null>
+      forgetSignedPage?: () => Promise<void>
+      clearSignedInSession?: () => Promise<void>
+      signedInNavigate?: (url: string) => Promise<void>
+      signedInBack?: () => Promise<void>
+      signedInForward?: () => Promise<void>
+      signedInRead?: () => Promise<void>
+      signedInLogout?: () => Promise<void>
+      saveSchoolLogin?: (username: string, password: string) => Promise<{ saved: boolean }>
+      schoolLoginSaved?: () => Promise<boolean>
+      clearSchoolLogin?: () => Promise<void>
+      saveSchoolPage?: (url: string, username: string, password: string) => Promise<{ saved: boolean }>
+      forgetSchoolPage?: (url: string) => Promise<void>
+      refreshSignedPages?: (url?: string) => Promise<string>
+      prepareSecretaryAnswer?: (question: string) => Promise<void>
+      onInformationChanged?: (callback: () => void) => () => void
+      onSignedInLocation?: (callback: (url: string) => void) => () => void
+      onSignedInStatus?: (callback: (text: string) => void) => () => void
     }
   }
 }

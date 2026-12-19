@@ -93,13 +93,190 @@ describe('秘书', () => {
     expect(screen.getByTitle('我')).toBeTruthy()
     expect(screen.getByTitle('秘书')).toBeTruthy()
     expect(screen.getByText(/请求太频繁/)).toBeTruthy()
-    expect(screen.getByText('参考链接')).toBeTruthy()
+    expect(screen.getByText('原文')).toBeTruthy()
     expect(screen.getByRole('link', { name: '留学申请时间规划' }).getAttribute('href')).toBe('https://example.edu/timeline')
     expect(screen.queryByText(/来源：/)).toBeNull()
     fireEvent.change(screen.getByRole('textbox', { name: '问秘书' }), { target: { value: '明天呢' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     expect(await screen.findByText('明天呢')).toBeTruthy()
     expect(await screen.findByText('今天没有已确认的考试。')).toBeTruthy()
+  })
+
+  it('发送前先补通知正文，回答下面给出这条原文', async () => {
+    const prepared: string[] = []
+    window.lifeos = {
+      prepareSecretaryAnswer: async (question: string) => {
+        prepared.push(question)
+      },
+    } as Window['lifeos']
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/v1/model/status')) {
+          return new Response(
+            JSON.stringify({ configured: true, base_url: 'https://example.com/v1', model: 'demo', key_saved: true }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/api/v1/conversations') && init?.method !== 'POST') {
+          return new Response(
+            JSON.stringify({
+              items: [{ id: 'c1', title: '奖学金', created_at: '2026-12-19T00:00:00Z', updated_at: '2026-12-19T00:00:00Z' }],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              conversation_id: 'c1',
+              message_id: 'a2',
+              answer: '找到 1 条相关通知。\n「研究生奖学金公示」（校内通知，2026-12-01）\n本次公示列出拟获奖研究生名单，公示期为五个工作日。',
+              sources: [
+                {
+                  source_type: 'information',
+                  source_id: 'n1',
+                  title: '研究生奖学金公示',
+                  url: 'https://portal.example.com/scholarship',
+                },
+              ],
+              confirmations: [],
+              rejected_tools: [],
+              available: true,
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages')) {
+          return new Response(JSON.stringify({ items: [], confirmations: [] }), { status: 200 })
+        }
+        return secretaryFetch(input, init)
+      }),
+    )
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    fireEvent.change(await screen.findByRole('textbox', { name: '问秘书' }), {
+      target: { value: '最近学校有什么奖学金相关内容' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(await screen.findByText(/本次公示列出拟获奖研究生名单/)).toBeTruthy()
+    expect(prepared).toEqual(['最近学校有什么奖学金相关内容'])
+    expect(screen.getByText('原文')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '研究生奖学金公示' }).getAttribute('href')).toBe(
+      'https://portal.example.com/scholarship',
+    )
+    expect(screen.queryByText('参考链接')).toBeNull()
+    delete window.lifeos
+  })
+
+  it('学校通知的原文在登录窗口里打开', async () => {
+    const opened: string[] = []
+    window.lifeos = {
+      openSignedInWindow: async (url?: string) => {
+        if (url) opened.push(url)
+      },
+    } as Window['lifeos']
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/v1/model/status')) {
+          return new Response(
+            JSON.stringify({ configured: true, base_url: 'https://example.com/v1', model: 'demo', key_saved: true }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/api/v1/conversations') && init?.method !== 'POST') {
+          return new Response(
+            JSON.stringify({
+              items: [{ id: 'c1', title: '奖学金', created_at: '2026-12-19T00:00:00Z', updated_at: '2026-12-19T00:00:00Z' }],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'a1',
+                  role: 'assistant',
+                  content: '找到 1 条相关通知。',
+                  sources: [
+                    {
+                      source_type: 'information',
+                      source_id: 'n1',
+                      title: '研究生奖学金公示',
+                      url: 'https://portal.example.com/notices#act=detail&pim_id=1002',
+                    },
+                  ],
+                  rejected_tools: [],
+                },
+              ],
+              confirmations: [],
+            }),
+            { status: 200 },
+          )
+        }
+        return secretaryFetch(input, init)
+      }),
+    )
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    fireEvent.click(await screen.findByRole('link', { name: '研究生奖学金公示' }))
+    expect(opened).toEqual(['https://portal.example.com/notices#act=detail&pim_id=1002'])
+    delete window.lifeos
+  })
+
+  it('回车会发送，Shift 加回车仍换行', async () => {
+    const posts: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/v1/model/status')) {
+          return new Response(
+            JSON.stringify({ configured: true, base_url: 'https://example.com/v1', model: 'demo', key_saved: true }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/api/v1/conversations') && init?.method !== 'POST') {
+          return new Response(
+            JSON.stringify({
+              items: [{ id: 'c1', title: '今天的考试', created_at: '2026-12-14T00:00:00Z', updated_at: '2026-12-14T00:00:00Z' }],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as { content: string }
+          posts.push(body.content)
+          return new Response(
+            JSON.stringify({
+              conversation_id: 'c1',
+              message_id: 'a2',
+              answer: '今天没有已确认的考试。',
+              sources: [],
+              confirmations: [],
+              rejected_tools: [],
+              available: true,
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages')) {
+          return new Response(JSON.stringify({ items: [], confirmations: [] }), { status: 200 })
+        }
+        return secretaryFetch(input, init)
+      }),
+    )
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    const box = await screen.findByRole('textbox', { name: '问秘书' })
+    fireEvent.change(box, { target: { value: '明天呢' } })
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    expect(posts).toEqual([])
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(await screen.findByText('明天呢')).toBeTruthy()
+    expect(posts).toEqual(['明天呢'])
   })
 
   it('连接失败时只显示错误，不显示密钥', async () => {

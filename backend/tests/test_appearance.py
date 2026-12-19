@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import base64
+import os
+from io import BytesIO
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from app.config import Settings
 from tests.conftest import auth_headers
@@ -79,9 +82,30 @@ def test_background_rejects_other_files_and_keeps_the_saved_image(client: TestCl
     rejected = _upload(client, "icon.svg", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>", "image/svg+xml")
     assert rejected.status_code == 422
     assert "PNG" in rejected.json()["error"]["message"]
-    oversized = _upload(client, "big.png", PNG + b"\x00" * (8 * 1024 * 1024), "image/png")
+    oversized = _upload(client, "big.png", PNG + b"\x00" * (30 * 1024 * 1024), "image/png")
     assert oversized.status_code == 413
+    assert "30 MB" in oversized.json()["error"]["message"]
+    unreadable = _upload(client, "broken.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * (3 * 1024 * 1024), "image/png")
+    assert unreadable.status_code == 422
+    assert "没法压缩" in unreadable.json()["error"]["message"]
     kept = client.get("/api/v1/settings/background", headers=auth_headers())
     assert kept.status_code == 200
     assert kept.content == PNG
     assert (settings.data_dir / "uploads" / "appearance" / "background.png").is_file()
+
+
+def test_background_shrinks_a_large_photo(client: TestClient, settings: Settings) -> None:
+    noise = Image.frombytes("RGB", (400, 300), os.urandom(400 * 300 * 3))
+    source = noise.resize((4000, 3000), Image.Resampling.NEAREST)
+    payload = BytesIO()
+    source.save(payload, format="JPEG", quality=95)
+    original = payload.getvalue()
+    assert len(original) > 2 * 1024 * 1024
+
+    saved = _upload(client, "room.jpg", original, "image/jpeg")
+    assert saved.status_code == 200, saved.text
+    stored = settings.data_dir / "uploads" / "appearance" / "background.jpg"
+    assert stored.is_file()
+    assert stored.stat().st_size < len(original)
+    with Image.open(stored) as image:
+        assert max(image.size) <= 2560

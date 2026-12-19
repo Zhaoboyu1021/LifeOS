@@ -28,6 +28,7 @@ describe('资讯页', () => {
     expect(screen.queryByRole('button', { name: '添加arXiv' })).toBeNull()
     expect(screen.getByRole('button', { name: '奖学金' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '开源项目' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '已收藏' })).toBeTruthy()
   })
 
   it('选中搜索出的标签会写入画像', async () => {
@@ -262,5 +263,419 @@ describe('资讯页', () => {
     fireEvent.contextMenu(await screen.findByText('一篇实习论文'))
     fireEvent.click(screen.getByRole('menuitem', { name: '删除一篇实习论文' }))
     await waitFor(() => expect(calls.some((call) => call === 'DELETE http://127.0.0.1:9/api/v1/information/item-arxiv')).toBe(true))
+  })
+
+  it('保存学校页面后直接刷新，不再勾选', async () => {
+    const saveSchoolPage = vi.fn(async () => ({ saved: true }))
+    const refreshSignedPages = vi.fn(async () => '已放入 2 条资讯')
+    window.lifeos = {
+      getSession: async () => ({ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }),
+      saveModelKey: async () => ({ saved: true }),
+      clearModelKey: async () => ({ saved: false }),
+      hasModelKey: async () => false,
+      setOpenAtLogin: async () => ({ applied: false, openAtLogin: false, status: 'ok' }),
+      getDataDir: async () => '/tmp/lifeos',
+      pickBackground: async () => null,
+      schoolLoginSaved: async () => false,
+      saveSchoolPage,
+      refreshSignedPages,
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [] }), { status: 200 })))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByPlaceholderText('需要登录的网站，例如 https://example.edu/notices')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('学校页面'), { target: { value: 'https://portal.example.com/notices' } })
+    fireEvent.change(screen.getByLabelText('学校账号'), { target: { value: 'student' } })
+    fireEvent.change(screen.getByLabelText('学校密码'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存并刷新' }))
+    await waitFor(() => expect(saveSchoolPage).toHaveBeenCalledWith('https://portal.example.com/notices', 'student', 'secret'))
+    expect(refreshSignedPages).toHaveBeenCalledWith('https://portal.example.com/notices')
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(await screen.findByText('已放入 2 条资讯')).toBeTruthy()
+    delete window.lifeos
+  })
+
+  it('学校来源在后台刷新，只有验证码才打开窗口', async () => {
+    const calls: string[] = []
+    const openSignedInWindow = vi.fn(async () => undefined)
+    const refreshSignedPages = vi.fn(async () => '这次没有新的链接，原来的条目还在')
+    window.lifeos = {
+      getSession: async () => ({ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }),
+      saveModelKey: async () => ({ saved: true }),
+      clearModelKey: async () => ({ saved: false }),
+      hasModelKey: async () => false,
+      setOpenAtLogin: async () => ({ applied: false, openAtLogin: false, status: 'ok' }),
+      getDataDir: async () => '/tmp/lifeos',
+      pickBackground: async () => null,
+      openSignedInWindow,
+      schoolLoginSaved: async () => true,
+      refreshSignedPages,
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        calls.push(`${init?.method ?? 'GET'} ${url}`)
+        if (url.endsWith('/sources')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'source-signed',
+                  name: '校内通知',
+                  source_type: 'web',
+                  endpoint: 'https://portal.example.com/notices',
+                  config: { kind: 'signed-in' },
+                  credibility: 'unknown',
+                  enabled: false,
+                  fetch_interval_minutes: 360,
+                  category: 'custom',
+                  last_fetched_at: null,
+                  last_status: 'error',
+                  last_error: '登录页有验证码，原来的条目还在',
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '校内通知刷新' }))
+    await waitFor(() => expect(refreshSignedPages).toHaveBeenCalledWith('https://portal.example.com/notices'))
+    expect(openSignedInWindow).not.toHaveBeenCalled()
+    expect(calls.some((call) => call.includes('/fetch'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '验证码需要自己完成' }))
+    expect(openSignedInWindow).toHaveBeenCalledWith('https://portal.example.com/notices', undefined)
+    delete window.lifeos
+  })
+
+  it('右键删除登录来源时不再保存这个页面', async () => {
+    const forgetSchoolPage = vi.fn(async () => undefined)
+    const calls: string[] = []
+    window.lifeos = {
+      getSession: async () => ({ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }),
+      saveModelKey: async () => ({ saved: true }),
+      clearModelKey: async () => ({ saved: false }),
+      hasModelKey: async () => false,
+      setOpenAtLogin: async () => ({ applied: false, openAtLogin: false, status: 'ok' }),
+      getDataDir: async () => '/tmp/lifeos',
+      pickBackground: async () => null,
+      schoolLoginSaved: async () => true,
+      forgetSchoolPage,
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        calls.push(`${init?.method ?? 'GET'} ${url}`)
+        if (init?.method === 'DELETE') return new Response(JSON.stringify({ status: 'deleted' }), { status: 200 })
+        if (url.endsWith('/sources')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'source-signed',
+                  name: '校内通知',
+                  source_type: 'web',
+                  endpoint: 'https://portal.example.com/notices',
+                  config: { kind: 'signed-in' },
+                  credibility: 'unknown',
+                  enabled: false,
+                  fetch_interval_minutes: 360,
+                  category: 'custom',
+                  last_fetched_at: null,
+                  last_status: 'error',
+                  last_error: '这个页面里没有读出通知标题，原来的条目还在',
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    fireEvent.contextMenu(await screen.findByText('校内通知'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除校内通知' }))
+    await waitFor(() => expect(forgetSchoolPage).toHaveBeenCalledWith('https://portal.example.com/notices'))
+    expect(calls.some((call) => call === 'DELETE http://127.0.0.1:9/api/v1/sources/source-signed')).toBe(true)
+    delete window.lifeos
+  })
+
+  it('学校通知的原文在登录窗口里打开', async () => {
+    const openSignedInWindow = vi.fn(async () => undefined)
+    window.lifeos = {
+      getSession: async () => ({ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }),
+      saveModelKey: async () => ({ saved: true }),
+      clearModelKey: async () => ({ saved: false }),
+      hasModelKey: async () => false,
+      setOpenAtLogin: async () => ({ applied: false, openAtLogin: false, status: 'ok' }),
+      getDataDir: async () => '/tmp/lifeos',
+      pickBackground: async () => null,
+      openSignedInWindow,
+      schoolLoginSaved: async () => true,
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/sources')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'source-signed',
+                  name: '校内通知',
+                  source_type: 'web',
+                  endpoint: 'https://vpn.example/prefix/portal/index.html',
+                  config: { kind: 'signed-in' },
+                  credibility: 'unknown',
+                  enabled: false,
+                  fetch_interval_minutes: 360,
+                  category: 'custom',
+                  last_fetched_at: null,
+                  last_status: 'ok',
+                  last_error: null,
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/information')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'item-notice',
+                  source_id: 'source-signed',
+                  source_name: '校内通知',
+                  title: '一条校内通知',
+                  category: 'campus',
+                  canonical_url: 'https://campus.example/portal/index.html#act=sems-demo_detail&pim_id=1002',
+                  summary: null,
+                  recommendation_reason: null,
+                  published_at: '2026-12-01T09:00:00Z',
+                  fetched_at: '2026-12-19T00:00:00Z',
+                  updated_at: null,
+                  credibility: 'unknown',
+                  time_status: 'confirmed',
+                  read: false,
+                  feedback: null,
+                  score: 0,
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('link', { name: '原文' }))
+    expect(openSignedInWindow).toHaveBeenCalledWith(
+      'https://vpn.example/prefix/portal/index.html#act=sems-demo_detail&pim_id=1002',
+      'https://vpn.example/prefix/portal/index.html',
+    )
+    delete window.lifeos
+  })
+
+  it('点星星会收藏，再点会取消', async () => {
+    const calls: { method: string; url: string; body: string | null }[] = []
+    let favorited = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const body = typeof init?.body === 'string' ? init.body : null
+        calls.push({ method: init?.method ?? 'GET', url, body })
+        if (init?.method === 'POST' && url.includes('/feedback')) {
+          favorited = body?.includes('favorite') === true
+          return new Response(JSON.stringify({ id: 'item-arxiv', feedback: favorited ? 'favorite' : null }), { status: 200 })
+        }
+        if (url.includes('/information')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'item-arxiv',
+                  source_id: 'source-arxiv',
+                  source_name: 'arXiv',
+                  title: '一篇实习论文',
+                  category: 'internship',
+                  canonical_url: null,
+                  summary: null,
+                  recommendation_reason: null,
+                  published_at: null,
+                  fetched_at: '2026-12-10T00:00:00Z',
+                  updated_at: null,
+                  credibility: 'high',
+                  time_status: 'unconfirmed',
+                  read: favorited,
+                  feedback: favorited ? 'favorite' : null,
+                  score: favorited ? 5 : 0,
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '收藏' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '取消收藏' }).getAttribute('aria-pressed')).toBe('true'))
+    expect(calls.some((call) => call.method === 'POST' && call.url.includes('/information/item-arxiv/feedback') && call.body?.includes('favorite'))).toBe(
+      true,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '取消收藏' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '收藏' }).getAttribute('aria-pressed')).toBe('false'))
+    expect(calls.some((call) => call.method === 'POST' && call.url.includes('/information/item-arxiv/feedback') && call.body?.includes('clear'))).toBe(
+      true,
+    )
+  })
+
+  it('已收藏只显示收藏过的资讯', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/information')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'item-kept',
+                  source_id: 'source-arxiv',
+                  source_name: 'arXiv',
+                  title: '收藏过的实习',
+                  category: 'internship',
+                  canonical_url: null,
+                  summary: null,
+                  recommendation_reason: null,
+                  published_at: null,
+                  fetched_at: '2026-12-10T00:00:00Z',
+                  updated_at: null,
+                  credibility: 'high',
+                  time_status: 'unconfirmed',
+                  read: true,
+                  feedback: 'favorite',
+                  score: 5,
+                },
+                {
+                  id: 'item-other',
+                  source_id: 'source-arxiv',
+                  source_name: 'arXiv',
+                  title: '没有收藏的实习',
+                  category: 'internship',
+                  canonical_url: null,
+                  summary: null,
+                  recommendation_reason: null,
+                  published_at: null,
+                  fetched_at: '2026-12-10T00:00:00Z',
+                  updated_at: null,
+                  credibility: 'high',
+                  time_status: 'unconfirmed',
+                  read: false,
+                  feedback: null,
+                  score: 0,
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('收藏过的实习')).toBeTruthy()
+    expect(screen.getByText('没有收藏的实习')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '已收藏' }))
+    expect(await screen.findByText('收藏过的实习')).toBeTruthy()
+    expect(screen.queryByText('没有收藏的实习')).toBeNull()
+    expect(screen.getByRole('button', { name: '取消收藏' })).toBeTruthy()
+  })
+
+  it('没有收藏时已收藏显示空状态', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/information')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'item-other',
+                  source_id: 'source-arxiv',
+                  source_name: 'arXiv',
+                  title: '没有收藏的实习',
+                  category: 'internship',
+                  canonical_url: null,
+                  summary: null,
+                  recommendation_reason: null,
+                  published_at: null,
+                  fetched_at: '2026-12-10T00:00:00Z',
+                  updated_at: null,
+                  credibility: 'high',
+                  time_status: 'unconfirmed',
+                  read: false,
+                  feedback: null,
+                  score: 0,
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('没有收藏的实习')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '已收藏' }))
+    expect(await screen.findByText('还没有收藏的资讯。')).toBeTruthy()
+    expect(screen.queryByText('没有收藏的实习')).toBeNull()
   })
 })

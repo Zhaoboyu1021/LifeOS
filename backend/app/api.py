@@ -31,14 +31,21 @@ from app.information import (
     list_information,
     list_papers,
     list_sources,
+    note_signed_failure,
     refresh_source,
+    display_summary,
+    save_signed_excerpt,
+    usable_notice_excerpt,
+    save_signed_page,
     save_subscription,
     search_information,
     set_feedback,
+    signed_excerpts_needed,
     to_source_out,
     update_source,
 )
 from app.models import Conversation, InformationItem, InformationSource
+from app.files.extract import pdf_plain_text
 from app.files.service import (
     confirm_import,
     delete_document,
@@ -52,7 +59,14 @@ from app.files.service import (
     upload_document,
 )
 
-from app.appearance import MAX_BACKGROUND_BYTES, background_is_set, clear_background, read_background, save_background
+from app.appearance import (
+    BACKGROUND_TOO_LARGE,
+    MAX_BACKGROUND_BYTES,
+    background_is_set,
+    clear_background,
+    read_background,
+    save_background,
+)
 from app.data_transfer import build_export, clear_local_data, restore_export
 from app.system_calendar import SystemCalendarError, resync_if_enabled
 from app.calendar_service import (
@@ -96,6 +110,16 @@ from app.schemas import (
     PaperList,
     PaperOut,
     RefreshOut,
+    SignedFailureIn,
+    SignedFailureOut,
+    NoticeExcerptIn,
+    NoticeExcerptList,
+    NoticeExcerptNeed,
+    NoticeExcerptQuery,
+    NoticeExcerptSaved,
+    NoticePdfText,
+    SignedPageIn,
+    SignedPageOut,
     SiteSourceIn,
     SourceIn,
     SourceList,
@@ -210,7 +234,7 @@ def get_background(request: Request) -> Response:
 
 @router.post("/settings/background", response_model=BackgroundOut)
 async def put_background(request: Request, file: UploadFile = File(...)) -> BackgroundOut:
-    data = await _read_upload(file, MAX_BACKGROUND_BYTES, "图片超过 8 MB")
+    data = await _read_upload(file, MAX_BACKGROUND_BYTES, BACKGROUND_TOO_LARGE)
     save_background(request.app.state.settings, data)
     return BackgroundOut(background=True)
 
@@ -421,7 +445,7 @@ def _information_out(db: Session, row: InformationItem, score: int, reason: str)
         title=row.title,
         category=row.category,  # type: ignore[arg-type]
         canonical_url=row.canonical_url,
-        summary=row.summary,
+        summary=display_summary(row, source),
         recommendation_reason=reason,
         published_at=row.published_at,
         fetched_at=row.fetched_at,
@@ -447,6 +471,41 @@ def add_source(payload: SourceIn, db: Session = Depends(get_db)) -> SourceOut:
 @router.post("/sources/site", response_model=SourceOut)
 def add_site(payload: SiteSourceIn, db: Session = Depends(get_db)) -> SourceOut:
     return SourceOut(**to_source_out(add_site_source(db, payload.url, payload.name)))
+
+
+@router.post("/information/signed-pages", response_model=SignedPageOut)
+def add_signed_page(payload: SignedPageIn, db: Session = Depends(get_db)) -> SignedPageOut:
+    source, inserted, updated = save_signed_page(
+        db,
+        payload.page_url,
+        payload.page_title,
+        [(item.title, item.url, item.published_at) for item in payload.items],
+    )
+    return SignedPageOut(source=SourceOut(**to_source_out(source)), inserted=inserted, updated=updated)
+
+
+@router.post("/information/signed-pages/failure", response_model=SignedFailureOut)
+def fail_signed_page(payload: SignedFailureIn, db: Session = Depends(get_db)) -> SignedFailureOut:
+    return SignedFailureOut(noted=note_signed_failure(db, payload.page_url, payload.message))
+
+
+@router.post("/assistant/notice-excerpts", response_model=NoticeExcerptList)
+def list_notice_excerpts(payload: NoticeExcerptQuery, db: Session = Depends(get_db)) -> NoticeExcerptList:
+    return NoticeExcerptList(items=[NoticeExcerptNeed(**item) for item in signed_excerpts_needed(db, payload.question)])
+
+
+@router.post("/information/pdf-text", response_model=NoticePdfText)
+async def notice_pdf_text(request: Request) -> NoticePdfText:
+    data = await request.body()
+    if len(data) > 20 * 1024 * 1024:
+        raise ApiError(413, "payload_too_large", "这份文件太大")
+    return NoticePdfText(text=usable_notice_excerpt(pdf_plain_text(data))[:800])
+
+
+@router.post("/information/{item_id}/excerpt", response_model=NoticeExcerptSaved)
+def save_notice_excerpt(item_id: str, payload: NoticeExcerptIn, db: Session = Depends(get_db)) -> NoticeExcerptSaved:
+    row = save_signed_excerpt(db, item_id, payload.summary)
+    return NoticeExcerptSaved(id=row.id, saved=True)
 
 
 @router.patch("/sources/{source_id}", response_model=SourceOut)
@@ -553,8 +612,10 @@ def competition_candidate(
 
 @router.get("/papers", response_model=PaperList)
 def read_papers(db: Session = Depends(get_db)) -> PaperList:
-    return PaperList(
-        items=[
+    items = []
+    for row in list_papers(db):
+        parent = db.get(InformationItem, row.information_item_id)
+        items.append(
             PaperOut(
                 id=row.id,
                 information_item_id=row.information_item_id,
@@ -567,10 +628,10 @@ def read_papers(db: Session = Depends(get_db)) -> PaperList:
                 url=row.url,
                 recommendation_reason=row.recommendation_reason,
                 arxiv_id=row.arxiv_id,
+                feedback=parent.feedback if parent else None,  # type: ignore[arg-type]
             )
-            for row in list_papers(db)
-        ]
-    )
+        )
+    return PaperList(items=items)
 
 
 @router.post("/papers/subscriptions", response_model=SourceOut)

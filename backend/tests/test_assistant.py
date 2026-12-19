@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import unquote
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -115,11 +113,6 @@ def test_network_failure_changes_nothing_and_hides_the_key(client: TestClient, s
     assert client.get("/api/v1/events", headers=auth_headers()).json()["items"] == []
 
 
-@pytest.fixture(autouse=True)
-def _no_live_reference_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.ai.assistant.http_get", lambda _url: "")
-
-
 def test_schedule_answer_cites_the_saved_exam(client: TestClient, monkeypatch) -> None:
     _configure(client)
     client.put("/api/v1/model-key", headers=auth_headers(), json={"api_key": KEY})
@@ -155,7 +148,7 @@ def test_schedule_answer_cites_the_saved_exam(client: TestClient, monkeypatch) -
     assert "not-a-real-id" not in body["answer"]
 
 
-def test_reply_lists_public_reference_links_instead_of_local_records(client: TestClient, monkeypatch) -> None:
+def test_planning_question_does_not_attach_unrelated_web_links(client: TestClient, monkeypatch) -> None:
     _configure(client)
     client.put("/api/v1/model-key", headers=auth_headers(), json={"api_key": KEY})
     created = client.post(
@@ -171,21 +164,6 @@ def test_reply_lists_public_reference_links_instead_of_local_records(client: Tes
     )
     assert created.status_code == 200, created.text
     event_id = created.json()["event"]["id"]
-    page = (
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-        "<rss version=\"2.0\"><channel>"
-        "<item><title>留学申请时间规划</title><link>https://example.edu/timeline</link><description>公开说明</description></item>"
-        "<item><title>重复</title><link>https://example.edu/timeline</link><description>同一条</description></item>"
-        "<item><title>没有地址</title><description>跳过</description></item>"
-        "</channel></rss>"
-    )
-    seen: list[str] = []
-
-    def fetch(url: str) -> str:
-        seen.append(url)
-        return page
-
-    monkeypatch.setattr("app.ai.assistant.http_get", fetch)
 
     def answer(_base_url: str, _api_key: str, _payload: dict, transport=None) -> dict:
         return _reply({"answer": "可以先看官方的申请说明。", "sources": ["高等数学"], "tool_calls": []})
@@ -193,17 +171,57 @@ def test_reply_lists_public_reference_links_instead_of_local_records(client: Tes
     monkeypatch.setattr("app.ai.assistant.chat_completion", answer)
     body = _ask(client, "帮我整理留学申请的时间线")
     assert body["answer"] == "可以先看官方的申请说明。"
+    assert body["sources"] == []
+    assert event_id not in {item["source_id"] for item in body["sources"]}
+
+
+def test_scholarship_question_summarizes_the_local_notice_and_gives_its_link(client: TestClient, monkeypatch) -> None:
+    saved = client.post(
+        "/api/v1/information/signed-pages",
+        headers=auth_headers(),
+        json={
+            "page_url": "https://portal.example.com/notices",
+            "page_title": "校内通知",
+            "items": [
+                {
+                    "title": "研究生奖学金公示",
+                    "url": "https://portal.example.com/scholarship",
+                    "published_at": "2026-12-01T09:00:00",
+                }
+            ],
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    item = next(
+        row
+        for row in client.get("/api/v1/information", headers=auth_headers()).json()["items"]
+        if row["title"] == "研究生奖学金公示"
+    )
+    excerpt = client.post(
+        f"/api/v1/information/{item['id']}/excerpt",
+        headers=auth_headers(),
+        json={"summary": "本次公示列出拟获奖研究生名单，公示期为五个工作日。"},
+    )
+    assert excerpt.status_code == 200, excerpt.text
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("学校通知问题不应该再去搜公开网页或调用模型")
+
+    monkeypatch.setattr("app.ai.assistant.chat_completion", fail)
+    body = _ask(client, "最近学校有什么奖学金相关内容")
+    assert "研究生奖学金公示" in body["answer"]
+    assert "本次公示列出拟获奖研究生名单" in body["answer"]
+    assert "校内通知" in body["answer"]
+    assert "2026-12-01" in body["answer"]
     assert body["sources"] == [
         {
-            "source_type": "link",
-            "source_id": "https://example.edu/timeline",
-            "title": "留学申请时间规划",
-            "url": "https://example.edu/timeline",
+            "source_type": "information",
+            "source_id": item["id"],
+            "title": "研究生奖学金公示",
+            "url": "https://portal.example.com/scholarship",
         }
     ]
-    assert event_id not in {item["source_id"] for item in body["sources"]}
-    assert seen and "留学申请时间线" in unquote(seen[0])
-    assert "帮我" not in unquote(seen[0])
+    assert "baike.baidu.com" not in str(body["sources"])
 
 
 def test_external_page_cannot_make_the_model_run_sql(client: TestClient, monkeypatch) -> None:

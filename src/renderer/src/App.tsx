@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   ApiError,
@@ -15,6 +15,7 @@ import {
   uploadBackground,
 } from '@/lib/api'
 import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
+import { applyTextStyle } from '@/lib/text-style'
 import { CalendarPage } from '@/pages/CalendarPage'
 import { CompetitionsPage } from '@/pages/CompetitionsPage'
 import { DocumentsPage } from '@/pages/DocumentsPage'
@@ -28,10 +29,29 @@ import { WelcomePage } from '@/pages/WelcomePage'
 import { Workbench, type PageId } from '@/shell/Workbench'
 import type { AppSettings, IdentityType, LifeOsSession, RecognitionSettings, SidebarModule } from '@/types'
 
-function applyTheme(theme: AppSettings['theme']) {
-  const dark =
-    theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+function holdSettingsScroll(): () => void {
+  const scroller = document.querySelector<HTMLElement>('[data-settings-scroll]')
+  const top = scroller?.scrollTop ?? 0
+  const restore = () => {
+    document.documentElement.scrollTop = 0
+    document.body.scrollTop = 0
+    if (scroller) scroller.scrollTop = top
+  }
+  return () => {
+    restore()
+    requestAnimationFrame(restore)
+    window.setTimeout(restore, 50)
+  }
+}
+
+async function applyTheme(theme: AppSettings['theme']) {
+  const restore = holdSettingsScroll()
+  const native = await window.lifeos?.setNativeTheme?.(theme)
+  const dark = native
+    ? native.dark
+    : theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
+  restore()
 }
 
 function useSession() {
@@ -74,14 +94,31 @@ function SignedIn({ session }: { session: LifeOsSession }) {
     queryFn: async () => URL.createObjectURL(await fetchBackgroundBlob(session)),
   })
 
+  const themeRef = useRef(settingsQuery.data?.theme)
+  themeRef.current = settingsQuery.data?.theme
+  const textRef = useRef({ color: settingsQuery.data?.text_color ?? null, opacity: settingsQuery.data?.text_opacity ?? 100 })
+  textRef.current = { color: settingsQuery.data?.text_color ?? null, opacity: settingsQuery.data?.text_opacity ?? 100 }
+
   useEffect(() => {
     if (!settingsQuery.data) return
-    applyTheme(settingsQuery.data.theme)
-    if (settingsQuery.data.theme !== 'system') return
+    void applyTheme(settingsQuery.data.theme).then(() => {
+      applyTextStyle(textRef.current.color, textRef.current.opacity)
+    })
     const media = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = () => applyTheme('system')
+    const onChange = () => {
+      if (themeRef.current !== 'system') return
+      const restore = holdSettingsScroll()
+      document.documentElement.classList.toggle('dark', media.matches)
+      applyTextStyle(textRef.current.color, textRef.current.opacity)
+      restore()
+    }
     media.addEventListener('change', onChange)
     return () => media.removeEventListener('change', onChange)
+  }, [settingsQuery.data])
+
+  useEffect(() => {
+    if (!settingsQuery.data) return
+    applyTextStyle(settingsQuery.data.text_color, settingsQuery.data.text_opacity)
   }, [settingsQuery.data])
 
   useEffect(() => {
@@ -97,6 +134,14 @@ function SignedIn({ session }: { session: LifeOsSession }) {
   const profileMutation = useMutation({
     mutationFn: (body: Record<string, unknown>) => saveProfile(session, body),
     onSuccess: (profile) => queryClient.setQueryData(['profile'], profile),
+  })
+  const textStyleMutation = useMutation({
+    mutationFn: (style: { color: string | null; opacity: number }) =>
+      saveSettings(session, { text_color: style.color, text_opacity: style.opacity }),
+    onSuccess: (settings) => {
+      queryClient.setQueryData(['settings'], settings)
+      applyTextStyle(settings.text_color, settings.text_opacity)
+    },
   })
   const themeMutation = useMutation({
     mutationFn: (theme: AppSettings['theme']) => saveTheme(session, theme),
@@ -227,6 +272,8 @@ function SignedIn({ session }: { session: LifeOsSession }) {
           background={settingsQuery.data?.background ?? false}
           backgroundUrl={settingsQuery.data?.background ? (backgroundImage.data ?? null) : null}
           backgroundPending={uploadBackgroundMutation.isPending || clearBackgroundMutation.isPending}
+          textColor={settingsQuery.data?.text_color ?? null}
+          textOpacity={settingsQuery.data?.text_opacity ?? 100}
           backgroundError={
             uploadBackgroundMutation.error instanceof Error
               ? uploadBackgroundMutation.error.message
@@ -262,6 +309,7 @@ function SignedIn({ session }: { session: LifeOsSession }) {
           onWindowClose={(behavior) => closeMutation.mutate(behavior)}
           onOpenAtLogin={(enabled) => loginMutation.mutate(enabled)}
           onSystemCalendar={(enabled) => calendarSyncMutation.mutate(enabled)}
+          onTextStyle={(color, opacity) => textStyleMutation.mutate({ color, opacity })}
           onBackgroundFile={(file) => uploadBackgroundMutation.mutate(file)}
           onClearBackground={() => clearBackgroundMutation.mutate()}
           onRecognition={(recognition) => recognitionMutation.mutate(recognition)}

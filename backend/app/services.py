@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -363,15 +364,38 @@ def read_settings(db: Session) -> SettingsOut:
         base_url=base_url if isinstance(base_url, str) and base_url else None,
         model=model if isinstance(model, str) and model else None,
     )
+    text_color, text_opacity = _text_style(db)
     return SettingsOut(
         theme=theme,  # type: ignore[arg-type]
         window_close=window_close,  # type: ignore[arg-type]
         open_at_login=open_at_login,
         system_calendar=system_calendar,
         system_calendar_error=calendar_error,
+        text_color=text_color,
+        text_opacity=text_opacity,
         recognition=recognition,
         modules=_modules(db),  # type: ignore[arg-type]
     )
+
+
+def _text_style(db: Session) -> tuple[str | None, int]:
+    stored = _setting_value(db, "text") or {}
+    color = stored.get("color")
+    opacity = stored.get("opacity")
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-f]{6}", color):
+        color = None
+    if not isinstance(opacity, int) or isinstance(opacity, bool) or opacity < 20 or opacity > 100:
+        opacity = 100
+    return color, opacity
+
+
+def _clean_text_color(value: str | None) -> str | None:
+    if value is None or not value.strip():
+        return None
+    color = value.strip().lower()
+    if not re.fullmatch(r"#[0-9a-f]{6}", color):
+        raise ApiError(422, "validation_error", "字体颜色需要是 #RRGGBB")
+    return color
 
 
 def _clean_base_url(value: str | None) -> str | None:
@@ -431,6 +455,16 @@ def patch_settings(db: Session, payload: SettingsPatch) -> SettingsOut:
             },
             now,
         )
+        changed = True
+    if "text_color" in payload.model_fields_set or "text_opacity" in payload.model_fields_set:
+        color, opacity = _text_style(db)
+        if "text_color" in payload.model_fields_set:
+            color = _clean_text_color(payload.text_color)
+        if payload.text_opacity is not None:
+            if payload.text_opacity < 20 or payload.text_opacity > 100:
+                raise ApiError(422, "validation_error", "不透明度需要在 20 到 100 之间")
+            opacity = payload.text_opacity
+        _write_setting(db, "text", {"color": color, "opacity": opacity}, now)
         changed = True
     if payload.modules is not None:
         unknown = [item for item in payload.modules if item not in _MODULE_ORDER]

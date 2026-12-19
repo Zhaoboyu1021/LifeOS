@@ -75,4 +75,100 @@ describe('竞赛页', () => {
       expect(calls.some((call) => call === 'POST http://127.0.0.1:9/api/v1/sources/source-contest/fetch')).toBe(true)
     })
   })
+
+  it('点星星会收藏竞赛，再点会取消', async () => {
+    const calls: { method: string; url: string; body: string | null }[] = []
+    let favorited = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const body = typeof init?.body === 'string' ? init.body : null
+        calls.push({ method: init?.method ?? 'GET', url, body })
+        if (init?.method === 'POST' && url.includes('/feedback')) {
+          favorited = body?.includes('favorite') === true
+          return new Response(JSON.stringify({ id: contest.information_item_id, feedback: favorited ? 'favorite' : null }), {
+            status: 200,
+          })
+        }
+        if (url.includes('/competitions')) {
+          return new Response(JSON.stringify({ items: [{ ...contest, feedback: favorited ? 'favorite' : null }] }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ items: [source] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <CompetitionsPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '收藏' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '取消收藏' }).getAttribute('aria-pressed')).toBe('true'))
+    expect(
+      calls.some(
+        (call) => call.method === 'POST' && call.url.includes(`/information/${contest.information_item_id}/feedback`) && call.body?.includes('favorite'),
+      ),
+    ).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '取消收藏' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '收藏' }).getAttribute('aria-pressed')).toBe('false'))
+    expect(
+      calls.some(
+        (call) => call.method === 'POST' && call.url.includes(`/information/${contest.information_item_id}/feedback`) && call.body?.includes('clear'),
+      ),
+    ).toBe(true)
+  })
+
+  it('已收藏只显示收藏过的竞赛', async () => {
+    const other: CompetitionRecord = {
+      ...contest,
+      id: 'contest-2',
+      information_item_id: 'item-2',
+      name: '另一场没有收藏的竞赛',
+      feedback: null,
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/competitions')) {
+          return new Response(JSON.stringify({ items: [{ ...contest, feedback: 'favorite' }, other] }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ items: [source] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <CompetitionsPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText(contest.name)).toBeTruthy()
+    expect(screen.getByText('另一场没有收藏的竞赛')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '已收藏' }))
+    expect(await screen.findByText(contest.name)).toBeTruthy()
+    expect(screen.queryByText('另一场没有收藏的竞赛')).toBeNull()
+    expect(screen.getByRole('button', { name: '取消收藏' })).toBeTruthy()
+  })
+
+  it('没有收藏时已收藏显示空状态', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/competitions')) return new Response(JSON.stringify({ items: [contest] }), { status: 200 })
+        return new Response(JSON.stringify({ items: [source] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <CompetitionsPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText(contest.name)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '已收藏' }))
+    expect(await screen.findByText('还没有收藏的竞赛。')).toBeTruthy()
+    expect(screen.queryByText(contest.name)).toBeNull()
+  })
 })

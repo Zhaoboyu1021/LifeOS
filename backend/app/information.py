@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime, timedelta
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -155,6 +155,337 @@ def add_site_source(db: Session, url: str, name: str | None) -> InformationSourc
     )
 
 
+def notice_category(title: str) -> str:
+    rules = (
+        ("奖学金", "scholarship"),
+        ("竞赛", "competition"),
+        ("实习", "internship"),
+        ("讲座", "lecture"),
+        ("暑期学校", "summer_school"),
+        ("夏令营", "summer_school"),
+        ("交流", "exchange"),
+        ("交换", "exchange"),
+        ("留学", "exchange"),
+        ("考研", "postgraduate"),
+        ("保研", "postgraduate"),
+        ("升学", "postgraduate"),
+        ("会议", "conference"),
+        ("招聘", "career"),
+        ("就业", "career"),
+        ("雅思", "language"),
+        ("托福", "language"),
+        ("社团", "club"),
+        ("政策", "policy"),
+        ("规定", "policy"),
+    )
+    for word, category in rules:
+        if word in title:
+            return category
+    return "campus"
+
+
+def save_signed_page(
+    db: Session,
+    page_url: str,
+    page_title: str,
+    links: list[tuple[str, str, datetime | None]],
+) -> tuple[InformationSource, int, int]:
+    try:
+        endpoint = require_public_http(page_url)
+    except FetchError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from exc
+    if len(endpoint) > 2000:
+        raise ApiError(422, "validation_error", "这个页面地址太长")
+    chosen: dict[str, RawItem] = {}
+    for title, url, published_at in links:
+        label = " ".join(title.split())
+        if not label:
+            continue
+        try:
+            link = require_public_http(url)
+        except FetchError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from exc
+        if len(link) > 2000:
+            raise ApiError(422, "validation_error", "有一条链接太长")
+        external_id = _signed_external_id(link)
+        current = chosen.get(external_id)
+        if current is not None and _signed_url_rank(current.canonical_url, endpoint) >= _signed_url_rank(link, endpoint):
+            continue
+        chosen[external_id] = RawItem(
+            external_id=external_id,
+            title=label[:300],
+            summary=None,
+            canonical_url=link,
+            published_at=published_at,
+        )
+    raws = list(chosen.values())
+    if not raws:
+        raise ApiError(422, "validation_error", "没有可保存的链接")
+    source = _signed_source(db, endpoint, page_title)
+    _prepare_signed_items(db, source)
+    previous_urls = {
+        row.external_id: row.canonical_url
+        for row in db.scalars(select(InformationItem).where(InformationItem.source_id == source.id)).all()
+        if row.external_id
+    }
+    inserted, updated = _apply(db, source, raws)
+    for raw in raws:
+        row = db.scalar(
+            select(InformationItem).where(
+                InformationItem.source_id == source.id,
+                InformationItem.external_id == raw.external_id[:300],
+            )
+        )
+        if row is None:
+            continue
+        row.category = notice_category(raw.title)
+        old_url = previous_urls.get(raw.external_id)
+        if old_url and _signed_url_rank(old_url, endpoint) > _signed_url_rank(row.canonical_url, endpoint):
+            row.canonical_url = old_url
+    _prepare_signed_items(db, source)
+    source.enabled = False
+    source.last_status = "ok"
+    source.last_error = None
+    source.last_fetched_at = utcnow()
+    db.commit()
+    db.refresh(source)
+    return source, inserted, updated
+
+
+_NOTICE_ASK = ("学校", "校园", "通知", "资讯", "相关", "公示", "名单", "最近", "有什么")
+
+_QUESTION_CATEGORIES = (
+    ("奖学金", "scholarship"),
+    ("竞赛", "competition"),
+    ("比赛", "competition"),
+    ("实习", "internship"),
+    ("讲座", "lecture"),
+    ("暑期学校", "summer_school"),
+    ("夏令营", "summer_school"),
+    ("交流", "exchange"),
+    ("交换", "exchange"),
+    ("留学", "exchange"),
+    ("考研", "postgraduate"),
+    ("保研", "postgraduate"),
+    ("会议", "conference"),
+    ("招聘", "career"),
+    ("就业", "career"),
+)
+
+
+def match_information_for_question(db: Session, question: str) -> list[InformationItem]:
+    words = [word for word, _category in _QUESTION_CATEGORIES if word in question]
+    categories = {category for word, category in _QUESTION_CATEGORIES if word in question}
+    broad = any(word in question for word in ("资讯", "通知", "学校", "校园"))
+    if not any(word in question for word in _NOTICE_ASK):
+        return []
+    if not categories and not broad:
+        return []
+    rows = list(db.scalars(select(InformationItem).where(InformationItem.source_id.is_not(None))).all())
+    sources = {row.id: row for row in db.scalars(select(InformationSource)).all()}
+    picked: list[InformationItem] = []
+    for row in rows:
+        if row.feedback == "not_interested":
+            continue
+        source = sources.get(row.source_id) if row.source_id else None
+        if categories:
+            if row.category not in categories and not any(word in row.title for word in words):
+                continue
+        elif not _is_signed_in(source):
+            continue
+        picked.append(row)
+    picked.sort(
+        key=lambda row: (
+            row.published_at is None,
+            -(as_utc(row.published_at).timestamp() if row.published_at else 0),
+            -(as_utc(row.fetched_at).timestamp()),
+        )
+    )
+    return picked[:5]
+
+
+def display_summary(row: InformationItem, source: InformationSource | None) -> str | None:
+    if _is_signed_in(source) and not usable_notice_excerpt(row.summary):
+        return None
+    return row.summary
+
+
+def usable_notice_excerpt(text: str | None) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) < 20:
+        return ""
+    if "首页" in cleaned and ("办事大厅" in cleaned or "待办中心" in cleaned):
+        return ""
+    if "您可以拖动模块" in cleaned or ("全部信息" in cleaned and "收起" in cleaned):
+        return ""
+    if re.search(r"uploadfiles|/pim/|https?://", cleaned, re.I):
+        return ""
+    if len(cleaned) < 80 and re.search(r"\d{4}-\d{2}-\d{2}", cleaned) and re.search(r"办公室|通知公告", cleaned) and not re.search(r"[。！？]", cleaned):
+        return ""
+    if len(re.findall(r"[\u4e00-\u9fff]", cleaned)) < 8:
+        return ""
+    return cleaned
+
+
+def signed_excerpts_needed(db: Session, question: str) -> list[dict[str, str]]:
+    needed: list[dict[str, str]] = []
+    for row in match_information_for_question(db, question):
+        source = db.get(InformationSource, row.source_id) if row.source_id else None
+        if not _is_signed_in(source) or not row.canonical_url:
+            continue
+        if usable_notice_excerpt(row.summary):
+            continue
+        needed.append({"id": row.id, "url": row.canonical_url, "list_url": source.endpoint if source else ""})
+        if len(needed) == 3:
+            break
+    return needed
+
+
+def save_signed_excerpt(db: Session, item_id: str, summary: str) -> InformationItem:
+    row = db.get(InformationItem, item_id)
+    if row is None:
+        raise ApiError(404, "not_found", "没有这条资讯")
+    source = db.get(InformationSource, row.source_id) if row.source_id else None
+    if not _is_signed_in(source):
+        raise ApiError(422, "validation_error", "只有登录后读取的通知可以补摘要")
+    text = usable_notice_excerpt(summary)
+    if not text:
+        raise ApiError(422, "validation_error", "这段正文太短")
+    row.summary = text[:800]
+    row.updated_at = utcnow()
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def note_signed_failure(db: Session, page_url: str, message: str) -> bool:
+    try:
+        endpoint = require_public_http(page_url)
+    except FetchError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from exc
+    rows = list(db.scalars(select(InformationSource).where(InformationSource.endpoint == endpoint)).all())
+    source = next((row for row in rows if _is_signed_in(row)), None)
+    if source is None:
+        source = _signed_source(db, endpoint, "")
+    source.last_status = "error"
+    source.last_error = " ".join(message.split())[:300] or "这次没有读出新的链接，原来的条目还在"
+    source.last_fetched_at = utcnow()
+    db.commit()
+    return True
+
+
+def _link_id(url: str) -> str:
+    if len(url) <= 300:
+        return url
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
+def _pim_id(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = value.strip()
+    if text.startswith("pim:"):
+        ident = text[4:].strip()
+        return ident[:280] or None
+    try:
+        fragment = urlparse(text).fragment
+    except ValueError:
+        return None
+    found = parse_qs(fragment).get("pim_id") or []
+    ident = found[0].strip() if found else ""
+    return ident[:280] or None
+
+
+def _signed_external_id(url: str) -> str:
+    ident = _pim_id(url)
+    if ident:
+        return f"pim:{ident}"
+    return _link_id(url)
+
+
+def _signed_url_rank(url: str | None, endpoint: str) -> int:
+    if not url:
+        return 0
+    score = 0
+    try:
+        parsed = urlparse(url)
+        source = urlparse(endpoint)
+    except ValueError:
+        return 0
+    if parse_qs(parsed.fragment).get("act"):
+        score += 2
+    if parsed.hostname and parsed.hostname == source.hostname:
+        score += 1
+    return score
+
+
+def _prepare_signed_items(db: Session, source: InformationSource) -> None:
+    rows = list(db.scalars(select(InformationItem).where(InformationItem.source_id == source.id)).all())
+    groups: dict[str, list[InformationItem]] = {}
+    for row in rows:
+        ident = _pim_id(row.canonical_url) or _pim_id(row.external_id)
+        if not ident:
+            continue
+        groups.setdefault(ident, []).append(row)
+    endpoint = source.endpoint or ""
+    for ident, group in groups.items():
+        group.sort(
+            key=lambda row: (
+                _signed_url_rank(row.canonical_url, endpoint),
+                1 if row.feedback else 0,
+                1 if row.read_at else 0,
+                row.fetched_at.timestamp() if row.fetched_at else 0,
+            ),
+            reverse=True,
+        )
+        keep = group[0]
+        for extra in group[1:]:
+            if extra.feedback and not keep.feedback:
+                keep.feedback = extra.feedback
+            if extra.read_at and (keep.read_at is None or extra.read_at < keep.read_at):
+                keep.read_at = extra.read_at
+            if extra.published_at and keep.published_at is None:
+                keep.published_at = extra.published_at
+                keep.time_status = extra.time_status
+            db.delete(extra)
+        db.flush()
+        keep.external_id = f"pim:{ident}"
+    db.flush()
+
+
+def _collapse_signed_sources(db: Session) -> None:
+    sources = [row for row in db.scalars(select(InformationSource)).all() if _is_signed_in(row)]
+    if not sources:
+        return
+    for source in sources:
+        _prepare_signed_items(db, source)
+    db.commit()
+
+
+def _signed_source(db: Session, endpoint: str, page_title: str) -> InformationSource:
+    rows = list(db.scalars(select(InformationSource).where(InformationSource.endpoint == endpoint)).all())
+    title = " ".join(page_title.split())[:120]
+    for row in rows:
+        if _is_signed_in(row):
+            if title:
+                row.name = title
+            row.enabled = False
+            return row
+    host = (urlparse(endpoint).hostname or "").removeprefix("www.")
+    return create_source(
+        db,
+        SourceIn(
+            name=title or host or "学校页面",
+            source_type="web",
+            endpoint=endpoint,
+            config={"kind": "signed-in"},
+            credibility="unknown",
+            enabled=False,
+            category="custom",
+        ),
+    )
+
+
 def update_source(db: Session, source_id: str, payload: SourcePatch) -> InformationSource:
     row = _source(db, source_id)
     data = payload.model_dump(exclude_unset=True)
@@ -208,6 +539,13 @@ def delete_information_item(db: Session, item_id: str) -> None:
 
 def refresh_source(db: Session, source_id: str, getter=None) -> tuple[InformationSource, int, int]:
     source = _source(db, source_id)
+    if _is_signed_in(source):
+        source.last_status = "error"
+        source.last_error = "这个来源由本机在后台读取，这次没有改动原来的条目"
+        source.last_fetched_at = utcnow()
+        db.commit()
+        db.refresh(source)
+        return source, 0, 0
     _retarget_saved_search(db, source)
     fetch = getter or http_get
     try:
@@ -265,6 +603,8 @@ def refresh_due(db: Session, getter=http_get) -> str:
     sources = db.scalars(select(InformationSource).where(InformationSource.enabled.is_(True))).all()
     messages: list[str] = []
     for source in sources:
+        if _is_signed_in(source):
+            continue
         if source.last_fetched_at is not None:
             due_at = as_utc(source.last_fetched_at) + timedelta(minutes=source.fetch_interval_minutes)
             if due_at > now:
@@ -314,6 +654,7 @@ def list_information(
     query: str | None,
     include_hidden: bool,
 ) -> list[tuple[InformationItem, int, str]]:
+    _collapse_signed_sources(db)
     rows = list(db.scalars(select(InformationItem).where(InformationItem.source_id.is_not(None))).all())
     sources = {row.id: row for row in db.scalars(select(InformationSource)).all()}
     interests = _interests(db)
@@ -329,7 +670,8 @@ def list_information(
         score, matched = _score(db, row, interests, sources.get(row.source_id))
         reason = _reason(db, row, matched)
         published = as_utc(row.published_at) if row.published_at else None
-        keep = bool(matched) or _is_site(sources.get(row.source_id))
+        source = sources.get(row.source_id)
+        keep = bool(matched) or _is_site(source) or _is_signed_in(source) or row.feedback == "favorite"
         ranked.append((score, published, row.title, row.id, row, reason, keep))
     ranked.sort(key=lambda item: (-item[0], item[1] is None, -(item[1].timestamp() if item[1] else 0), item[2], item[3]))
     if interests and needle is None:
@@ -506,6 +848,12 @@ def _is_site(source: InformationSource | None) -> bool:
     return source.config.get("kind") == "site"
 
 
+def _is_signed_in(source: InformationSource | None) -> bool:
+    if source is None or not isinstance(source.config, dict):
+        return False
+    return source.config.get("kind") == "signed-in"
+
+
 def _read_site(page_url: str, payload: str, fetch) -> list[RawItem]:
     try:
         return parse_feed(payload)
@@ -580,7 +928,8 @@ def _apply(db: Session, source: InformationSource, items: list[RawItem]) -> tupl
             inserted += 1
         else:
             row.title = raw.title[:300]
-            row.summary = raw.summary
+            if raw.summary:
+                row.summary = raw.summary
             row.canonical_url = raw.canonical_url
             row.content_hash = _hash(raw.title)
             if raw.published_at is not None:

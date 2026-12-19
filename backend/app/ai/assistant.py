@@ -13,11 +13,14 @@ from sqlalchemy.orm import Session
 from app.ai.briefing import build_briefing
 from app.ai.provider import ProviderError, chat_completion, message_content
 from app.ai.secrets import key_is_set, model_key, set_model_key
-from app.adapters.feed import FeedError, parse_feed
-from app.adapters.http_source import FetchError, http_get, web_search_url
 from app.ai.placement import reply_for_text
 from app.errors import ApiError
-from app.information import add_calendar_candidate, set_feedback
+from app.information import (
+    add_calendar_candidate,
+    match_information_for_question,
+    set_feedback,
+    usable_notice_excerpt,
+)
 from app.models import (
     AssistantAction,
     CalendarEvent,
@@ -26,6 +29,7 @@ from app.models import (
     ConversationMessage,
     ExtractedEvent,
     InformationItem,
+    InformationSource,
     TodoItem,
     UserProfile,
     utcnow,
@@ -144,6 +148,31 @@ def post_message(db: Session, conversation_id: str, content: str, transport=None
     placed = reply_for_text(db, conversation, text)
     if placed is not None:
         return placed
+    matched = match_information_for_question(db, text)
+    if matched:
+        answer = summarize_information(db, matched)
+        sources = information_links(matched)
+        message = ConversationMessage(
+            id=str(uuid4()),
+            conversation_id=conversation.id,
+            role="assistant",
+            content=answer,
+            sources={"items": sources},
+            created_at=utcnow(),
+        )
+        db.add(message)
+        db.commit()
+        db.refresh(message)
+        return {
+            "conversation_id": conversation.id,
+            "message_id": message.id,
+            "answer": answer,
+            "sources": sources,
+            "confirmations": [],
+            "rejected_tools": [],
+            "available": True,
+            "placement": None,
+        }
     facts = collect_facts(db, text)
     settings = read_settings(db)
     key = model_key()
@@ -173,7 +202,7 @@ def post_message(db: Session, conversation_id: str, content: str, transport=None
             answer = model_answer if _grounded(model_answer, text, facts) else render_facts(facts)
             if not answer.strip():
                 answer = render_facts(facts)
-    sources = reference_links(text)
+    sources: list[dict[str, str]] = []
     message = ConversationMessage(
         id=str(uuid4()),
         conversation_id=conversation.id,
@@ -247,8 +276,13 @@ def collect_facts(db: Session, question: str) -> list[Fact]:
             deadline = as_utc(row.registration_deadline).isoformat() if row.registration_deadline else "报名时间待确认"
             facts.append(Fact("competition", row.id, row.name, deadline))
     if want_info:
-        for row in db.scalars(select(InformationItem).order_by(InformationItem.fetched_at.desc()).limit(5)).all():
-            facts.append(Fact("information", row.id, row.title, (row.summary or "")[:240]))
+        matched = match_information_for_question(db, question)
+        rows = matched or list(db.scalars(select(InformationItem).order_by(InformationItem.fetched_at.desc()).limit(5)).all())
+        for row in rows:
+            source = db.get(InformationSource, row.source_id) if row.source_id else None
+            signed = bool(source and isinstance(source.config, dict) and source.config.get("kind") == "signed-in")
+            detail = "" if signed else (row.summary or "")[:240]
+            facts.append(Fact("information", row.id, row.title, detail))
     return facts
 
 
@@ -407,54 +441,6 @@ def _parse_json(content: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-_REQUEST_WORDS = (
-    "请帮我",
-    "帮我",
-    "请给我",
-    "给我",
-    "我想要",
-    "我想",
-    "我要",
-    "能不能",
-    "可不可以",
-    "可以",
-    "麻烦你",
-    "麻烦",
-    "请你",
-    "请",
-    "整理一下",
-    "整理",
-    "总结一下",
-    "总结",
-    "介绍一下",
-    "介绍",
-    "看看",
-    "查一下",
-    "查查",
-    "写一下",
-    "说一下",
-    "讲一下",
-    "一下",
-    "最近的",
-    "最近",
-)
-
-
-def _search_query(question: str) -> str:
-    text = " ".join(question.split())
-    changed = True
-    while changed and text:
-        changed = False
-        for word in _REQUEST_WORDS:
-            if text.startswith(word):
-                text = text[len(word) :].strip()
-                changed = True
-                break
-    text = "".join(text.split("的"))
-    text = " ".join(text.split())
-    return text[:80] if len(text) >= 2 else ""
-
-
 def ask_time_questions(db: Session, questions: list[dict]) -> None:
     if not questions:
         return
@@ -541,27 +527,44 @@ def _time_choice(text: str) -> str | None:
     return None
 
 
-def reference_links(question: str) -> list[dict[str, str]]:
-    query = _search_query(question)
-    if len(query) < 2:
-        return []
-    try:
-        payload = http_get(web_search_url(query))
-        found = parse_feed(payload)
-    except (FetchError, FeedError):
-        logger.info("reference search failed")
-        return []
+def _page_summary(excerpt: str) -> str:
+    text = excerpt[:400]
+    cut = max(text.rfind("。"), text.rfind("！"), text.rfind("？"))
+    if cut >= 40:
+        return text[: cut + 1]
+    return text
+
+
+def summarize_information(db: Session, items: list[InformationItem]) -> str:
+    lines = [f"找到 {len(items)} 条相关通知。"]
+    for row in items:
+        source = db.get(InformationSource, row.source_id) if row.source_id else None
+        head = f"「{row.title}」"
+        extras: list[str] = []
+        if source and source.name:
+            extras.append(source.name)
+        if row.published_at:
+            extras.append(as_utc(row.published_at).date().isoformat())
+        if extras:
+            head += "（" + "，".join(extras) + "）"
+        lines.append(head)
+        excerpt = usable_notice_excerpt(row.summary)
+        if excerpt:
+            lines.append(_page_summary(excerpt))
+        else:
+            lines.append("这条目前只读到了标题，正文还没有摘出来。")
+    return "\n".join(lines)
+
+
+def information_links(items: list[InformationItem]) -> list[dict[str, str]]:
     links: list[dict[str, str]] = []
     seen: set[str] = set()
-    for item in found:
-        url = (item.canonical_url or "").strip()
-        title = " ".join((item.title or "").split())
-        if not title or not url.startswith(("http://", "https://")) or url in seen:
+    for row in items:
+        url = (row.canonical_url or "").strip()
+        if not url.startswith(("http://", "https://")) or url in seen:
             continue
         seen.add(url)
-        links.append({"source_type": "link", "source_id": url[:300], "title": title[:300], "url": url[:500]})
-        if len(links) == 5:
-            break
+        links.append({"source_type": "information", "source_id": row.id, "title": row.title[:300], "url": url[:2000]})
     return links
 
 

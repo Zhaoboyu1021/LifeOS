@@ -70,6 +70,9 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
     mutationFn: async ({ content, file: attached }: Outgoing) => {
       const current = queryClient.getQueryData<Thread>(threadKey)
       const id = current?.conversationId ?? (await createConversation(session)).id
+      if (!attached && content && window.lifeos?.prepareSecretaryAnswer) {
+        await window.lifeos.prepareSecretaryAnswer(content)
+      }
       return attached
         ? sendAssistantAttachment(session, id, content, attached)
         : sendAssistantMessage(session, id, content)
@@ -225,6 +228,11 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
             value={draft}
             placeholder="说下周一开会，或把文件拖进来"
             onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+              event.preventDefault()
+              event.currentTarget.form?.requestSubmit()
+            }}
             className="h-16 w-full resize-none bg-transparent px-0 py-1 outline-none"
           />
           {file ? (
@@ -367,11 +375,22 @@ function ReferenceLinks({ sources }: { sources: ConversationMessage['sources'] }
   if (links.length === 0) return null
   return (
     <div className="mt-2">
-      <p className="text-[12px] text-muted-foreground">参考链接</p>
+      <p className="text-[12px] text-muted-foreground">原文</p>
       <ul className="mt-1 space-y-1 text-[12px]">
         {links.map((source) => (
           <li key={source.url}>
-            <a className="underline" href={source.url ?? undefined} target="_blank" rel="noreferrer">
+            <a
+              className="underline"
+              href={source.url ?? undefined}
+              target={source.url?.includes('pim_id=') ? undefined : '_blank'}
+              rel="noreferrer"
+              onClick={(event) => {
+                const url = source.url ?? ''
+                if (!url.includes('pim_id=') || !window.lifeos?.openSignedInWindow) return
+                event.preventDefault()
+                void window.lifeos.openSignedInWindow(url)
+              }}
+            >
               {source.title}
             </a>
           </li>

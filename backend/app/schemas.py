@@ -135,6 +135,8 @@ class SettingsOut(BaseModel):
     system_calendar: bool = False
     system_calendar_error: str | None = None
     background: bool = False
+    text_color: str | None = None
+    text_opacity: int = 100
     recognition: RecognitionSettings = RecognitionSettings()
     modules: list[SidebarModule] = []
 
@@ -148,6 +150,8 @@ class SettingsPatch(BaseModel):
     window_close: WindowClose | None = None
     open_at_login: bool | None = None
     system_calendar: bool | None = None
+    text_color: str | None = None
+    text_opacity: int | None = None
     recognition: RecognitionSettings | None = None
     modules: list[SidebarModule] | None = None
 
@@ -392,7 +396,7 @@ Credibility = Literal["high", "medium", "low", "unknown"]
 class SourceIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     source_type: SourceType
-    endpoint: str = Field(min_length=8, max_length=500)
+    endpoint: str = Field(min_length=8, max_length=2000)
     config: dict = Field(default_factory=dict)
     credibility: Credibility = "unknown"
     enabled: bool = True
@@ -401,14 +405,26 @@ class SourceIn(BaseModel):
 
 
 class SiteSourceIn(BaseModel):
-    url: str = Field(min_length=4, max_length=500)
+    url: str = Field(min_length=4, max_length=2000)
     name: str | None = Field(default=None, max_length=120)
+
+
+class SignedLinkIn(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    url: str = Field(min_length=8, max_length=2000)
+    published_at: datetime | None = None
+
+
+class SignedPageIn(BaseModel):
+    page_url: str = Field(min_length=8, max_length=2000)
+    page_title: str = Field(default="", max_length=120)
+    items: list[SignedLinkIn] = Field(min_length=1, max_length=40)
 
 
 class SourcePatch(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     source_type: SourceType | None = None
-    endpoint: str | None = Field(default=None, max_length=500)
+    endpoint: str | None = Field(default=None, max_length=2000)
     config: dict | None = None
     credibility: Credibility | None = None
     enabled: bool | None = None
@@ -425,6 +441,48 @@ class SourceOut(SourceIn):
 
 class SourceList(BaseModel):
     items: list[SourceOut]
+
+
+class SignedPageOut(BaseModel):
+    source: SourceOut
+    inserted: int
+    updated: int
+
+
+class NoticeExcerptQuery(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+
+
+class NoticeExcerptNeed(BaseModel):
+    id: str
+    url: str
+    list_url: str
+
+
+class NoticeExcerptList(BaseModel):
+    items: list[NoticeExcerptNeed]
+
+
+class NoticeExcerptIn(BaseModel):
+    summary: str = Field(min_length=20, max_length=800)
+
+
+class NoticeExcerptSaved(BaseModel):
+    id: str
+    saved: bool
+
+
+class NoticePdfText(BaseModel):
+    text: str
+
+
+class SignedFailureIn(BaseModel):
+    page_url: str = Field(min_length=8, max_length=2000)
+    message: str = Field(min_length=1, max_length=300)
+
+
+class SignedFailureOut(BaseModel):
+    noted: bool
 
 
 class InformationOut(BaseModel):
@@ -520,6 +578,7 @@ class PaperOut(BaseModel):
     url: str | None
     recommendation_reason: str | None
     arxiv_id: str | None
+    feedback: Literal["favorite", "interested", "registered", "not_interested"] | None
 
 
 class PaperList(BaseModel):

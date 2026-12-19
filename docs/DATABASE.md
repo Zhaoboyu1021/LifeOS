@@ -1,6 +1,6 @@
 # 数据库设计
 
-状态：迁移已经应用到 `0006_repeat`。表结构以 `backend/alembic/versions` 为准。
+状态：迁移已经应用到 `0007_signed_page`。表结构以 `backend/alembic/versions` 为准。信息源地址和资讯链接最长 2000 字符，以便保存登录后页面的地址。
 
 SQLite 文件放在 Electron `userData` 下的用户数据目录，使用 WAL。结构变更只通过 Alembic 迁移。重启应用后数据保留。Demo 使用另一个文件，见 ADR-009。
 
@@ -80,7 +80,7 @@ erDiagram
 | published_at, fetched_at, updated_at | 发布时间不确定则为空 |
 | credibility, time_status | time_status 为 confirmed 或 unconfirmed |
 
-唯一约束：`(source_id, external_id)`。另建 `content_hash` 索引，用来发现跨源重复。
+唯一约束：`(source_id, external_id)`。另建 `content_hash` 索引，用来发现跨源重复。登录后读取的通知如果地址里有 `pim_id`，`external_id` 用这个编号，同一条通知换了校园网或门户地址时仍只保留一条。
 
 ### competitions
 
@@ -147,11 +147,11 @@ erDiagram
 
 ### app_settings
 
-`key` 主键，`value` 为 JSON。只放主题、更新频率、关闭窗口行为、开机启动偏好等非秘密设置。
+`key` 主键，`value` 为 JSON。只放主题、字体颜色、关闭窗口行为、开机启动偏好等非秘密设置。
 
 ## 3. 去重、恢复和备份
 
-- 采集去重优先使用来源的稳定外部 id。没有外部 id 时，用规范化链接和标题计算 `content_hash`，再人工可区分的记录才允许并存。
+- 采集去重优先使用来源的稳定外部 id。登录后读取的通知优先用地址里的 `pim_id`。没有外部 id 时，用规范化链接和标题计算 `content_hash`，再人工可区分的记录才允许并存。
 - 日程去重键由来源类型、来源 id 和事件含义组成。同一竞赛的报名截止只对应一个待确认或已确认事件。
 - 启动时执行 SQLite `backup` API，把数据库复制到 `userData/backups`，保留最近 7 份。备份发生在调度任务的间隙。不把数据库提交到 Git。
 - 崩溃后 WAL 负责已提交事务。未完成的导入保持 pending，用户可以继续确认或丢弃。

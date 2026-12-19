@@ -16,3 +16,4 @@
 | [PACKAGING.md](./PACKAGING.md) | macOS 安装包和 Windows 构建步骤 |
 | [DECISIONS.md](./DECISIONS.md) | 架构决策 |
 | [PROGRESS.md](./PROGRESS.md) | 当前进度。每次里程碑后更新 |
+| [功能模块说明.md](./功能模块说明.md) | 各功能模块说明，截图在 [功能模块说明/](./功能模块说明/)。仓库首页的 [README.md](../README.md) 是同一份说明 |

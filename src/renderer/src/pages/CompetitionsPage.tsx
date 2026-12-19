@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 
+import { FavoriteStar } from '@/components/FavoriteStar'
 import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
 import { Button } from '@/components/ui/button'
 import { addCompetitionCandidate, ApiError, fetchCompetitions, fetchSources, refreshSource, sendFeedback } from '@/lib/api'
@@ -18,6 +20,7 @@ function shown(value: string | null, field: string, pending: string[]) {
 
 export function CompetitionsPage({ session }: { session: LifeOsSession }) {
   const queryClient = useQueryClient()
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
   const sourcesQuery = useQuery({ queryKey: ['sources'], queryFn: () => fetchSources(session) })
   const contestsQuery = useQuery({ queryKey: ['competitions'], queryFn: () => fetchCompetitions(session) })
   const contestSources = (sourcesQuery.data?.items ?? []).filter((source) => source.category === 'competition')
@@ -45,7 +48,9 @@ export function CompetitionsPage({ session }: { session: LifeOsSession }) {
   }
 
   const failed = sourcesQuery.data.items.filter((source) => source.category === 'competition' && source.last_status === 'error')
-  const contests = contestsQuery.data.items
+  const contests = favoritesOnly
+    ? contestsQuery.data.items.filter((contest) => contest.feedback === 'favorite')
+    : contestsQuery.data.items
 
   return (
     <div className="h-full overflow-auto px-6 py-6">
@@ -68,9 +73,31 @@ export function CompetitionsPage({ session }: { session: LifeOsSession }) {
           {failed.map((source) => `${source.name}：${source.last_error ?? '刷新失败'}`).join(' ')} 已采集的竞赛仍保留。
         </p>
       ) : null}
+      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="竞赛筛选">
+        <Button
+          type="button"
+          variant={!favoritesOnly ? 'default' : 'outline'}
+          aria-pressed={!favoritesOnly}
+          onClick={() => setFavoritesOnly(false)}
+        >
+          全部
+        </Button>
+        <Button
+          type="button"
+          variant={favoritesOnly ? 'default' : 'outline'}
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly(true)}
+        >
+          已收藏
+        </Button>
+      </div>
       {contests.length === 0 ? (
         <p className="mt-6 text-[13px] text-muted-foreground">
-          {failed.length > 0 ? '来源刷新失败，当前没有可显示的竞赛。' : '还没有从已启用的来源采集到竞赛。'}
+          {favoritesOnly
+            ? '还没有收藏的竞赛。'
+            : failed.length > 0
+              ? '来源刷新失败，当前没有可显示的竞赛。'
+              : '还没有从已启用的来源采集到竞赛。'}
         </p>
       ) : (
         <ul className="mt-4 space-y-3">
@@ -118,7 +145,17 @@ function CompetitionCard({
       : '原文没有写明'
   return (
     <li className="rounded-2xl bg-card px-3 py-3">
-      <p className="text-[14px] font-medium">{contest.name}</p>
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-[14px] font-medium">{contest.name}</p>
+        <FavoriteStar
+          favorited={contest.feedback === 'favorite'}
+          onToggle={() =>
+            void sendFeedback(session, contest.information_item_id, contest.feedback === 'favorite' ? 'clear' : 'favorite').then(
+              onFeedback,
+            )
+          }
+        />
+      </div>
       {contest.summary ? <p className="mt-2 text-[13px] leading-6 text-muted-foreground">{contest.summary}</p> : null}
       <p className="mt-1 text-[12px] text-muted-foreground">
         来源：{contest.source_name ?? '未知'} {contest.source_url ? `· ${contest.source_url}` : ''}
@@ -132,9 +169,6 @@ function CompetitionCard({
         <div>方式：{contest.participation_mode ?? '待确认'}</div>
       </dl>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button variant="outline" onClick={() => void sendFeedback(session, contest.information_item_id, 'favorite').then(onFeedback)}>
-          收藏
-        </Button>
         <Button variant="outline" onClick={() => void sendFeedback(session, contest.information_item_id, 'interested').then(onFeedback)}>
           感兴趣
         </Button>

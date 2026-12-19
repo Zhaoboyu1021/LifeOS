@@ -1,12 +1,36 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 
+import { FavoriteStar } from '@/components/FavoriteStar'
 import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
 import { TagSuggestions } from '@/components/TagSuggestions'
 import { Button } from '@/components/ui/button'
 import { addInterest, addSiteSource, ApiError, deleteInformation, deleteSource, fetchInformation, fetchProfile, fetchSources, refreshSource, searchInformation, sendFeedback } from '@/lib/api'
 import { categoryLabels } from '@/lib/tags'
-import type { LifeOsSession } from '@/types'
+import type { LifeOsSession, SourceRecord } from '@/types'
+
+function isSignedInSource(source: SourceRecord): boolean {
+  return source.config.kind === 'signed-in'
+}
+
+function openSignedInWindow(url?: string, listUrl?: string): string | null {
+  const open = window.lifeos?.openSignedInWindow
+  if (!open) return '登录窗口只能在 LifeOS 里打开'
+  void open(url, listUrl)
+  return null
+}
+
+function noticeOnPage(itemUrl: string, pageUrl: string): string {
+  try {
+    const item = new URL(itemUrl)
+    const page = new URL(pageUrl)
+    if (!item.hash) return itemUrl
+    if (page.pathname !== item.pathname && !page.pathname.endsWith(item.pathname)) return itemUrl
+    return `${page.origin}${page.pathname}${page.search}${item.hash}`
+  } catch {
+    return itemUrl
+  }
+}
 
 export function InformationPage({ session }: { session: LifeOsSession }) {
   const queryClient = useQueryClient()
@@ -14,6 +38,7 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
   const [majorQuery, setMajorQuery] = useState('')
   const [roleQuery, setRoleQuery] = useState('')
   const [category, setCategory] = useState('')
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [searchNote, setSearchNote] = useState<string | null>(null)
   const [tagMessage, setTagMessage] = useState<string | null>(null)
@@ -21,6 +46,12 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
   const [siteUrl, setSiteUrl] = useState('')
   const [siteName, setSiteName] = useState('')
   const [addingSite, setAddingSite] = useState(false)
+  const [schoolUrl, setSchoolUrl] = useState('')
+  const [schoolUser, setSchoolUser] = useState('')
+  const [schoolPassword, setSchoolPassword] = useState('')
+  const [schoolSaved, setSchoolSaved] = useState(false)
+  const [schoolMessage, setSchoolMessage] = useState<string | null>(null)
+  const [refreshingSchool, setRefreshingSchool] = useState(false)
   const [menu, setMenu] = useState<{ x: number; y: number; label: string; run: () => Promise<void> } | null>(null)
   const majorTouched = useRef(false)
   const profileQuery = useQuery({ queryKey: ['profile'], queryFn: () => fetchProfile(session), retry: false })
@@ -44,10 +75,17 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
       window.removeEventListener('scroll', close, true)
     }
   }, [menu])
+  useEffect(() => {
+    void window.lifeos?.schoolLoginSaved?.().then((saved) => setSchoolSaved(saved))
+    return window.lifeos?.onInformationChanged?.(() => {
+      void queryClient.invalidateQueries({ queryKey: ['sources'] })
+      void queryClient.invalidateQueries({ queryKey: ['information'] })
+    })
+  }, [queryClient])
   const sourcesQuery = useQuery({ queryKey: ['sources'], queryFn: () => fetchSources(session) })
   const itemsQuery = useQuery({
-    queryKey: ['information', query, category],
-    queryFn: () => fetchInformation(session, { q: query, category }),
+    queryKey: ['information', query, favoritesOnly ? '' : category],
+    queryFn: () => fetchInformation(session, { q: query, category: favoritesOnly ? '' : category }),
     placeholderData: keepPreviousData,
   })
   const tagMutation = useMutation({
@@ -73,6 +111,7 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
     setSearching(true)
     try {
       const result = await searchInformation(session, trimmed, { major, role })
+      setFavoritesOnly(false)
       setCategory(result.category && result.category !== 'custom' ? result.category : '')
       setFormError(result.error)
       setSearchNote(result.note)
@@ -133,13 +172,57 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
       setFormError(error instanceof ApiError ? error.message : '删除失败')
     }
   }
-  async function removeSource(sourceId: string) {
+  async function removeSource(source: SourceRecord) {
     try {
-      await deleteSource(session, sourceId)
+      if (isSignedInSource(source)) await window.lifeos?.forgetSchoolPage?.(source.endpoint)
+      await deleteSource(session, source.id)
       setFormError(null)
       reloadInformation()
     } catch (error) {
       setFormError(error instanceof ApiError ? error.message : '删除失败')
+    }
+  }
+  function showSignedIn(url?: string) {
+    setFormError(openSignedInWindow(url))
+  }
+  async function refreshSchool(url?: string) {
+    const refresh = window.lifeos?.refreshSignedPages
+    if (!refresh) {
+      setSchoolMessage('自动刷新只能在 LifeOS 里进行')
+      return
+    }
+    setRefreshingSchool(true)
+    setSchoolMessage(null)
+    try {
+      const message = await refresh(url)
+      if (message !== '还没有要自动刷新的学校页面') setSchoolMessage(message)
+      if (message !== '还没有要自动刷新的学校页面') reloadInformation()
+    } catch (error) {
+      setSchoolMessage(error instanceof Error ? error.message : '没有刷新学校页面')
+    } finally {
+      setRefreshingSchool(false)
+    }
+  }
+  async function saveSchool(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const save = window.lifeos?.saveSchoolPage
+    if (!save) {
+      setSchoolMessage('自动刷新只能在 LifeOS 里进行')
+      return
+    }
+    setRefreshingSchool(true)
+    setSchoolMessage(null)
+    try {
+      await save(schoolUrl.trim(), schoolUser.trim(), schoolPassword)
+      setSchoolPassword('')
+      setSchoolSaved(true)
+      const message = await window.lifeos?.refreshSignedPages?.(schoolUrl.trim())
+      setSchoolMessage(message ?? '已开始刷新')
+      reloadInformation()
+    } catch (error) {
+      setSchoolMessage(error instanceof Error ? error.message : '没有开始刷新')
+    } finally {
+      setRefreshingSchool(false)
     }
   }
   async function refreshAll(sourceIds: string[]) {
@@ -175,6 +258,9 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
 
   const sources = sourcesQuery.data.items
   const failed = sources.filter((source) => source.last_status === 'error')
+  const visibleItems = favoritesOnly
+    ? itemsQuery.data.items.filter((item) => item.feedback === 'favorite')
+    : itemsQuery.data.items
 
   return (
     <div className="h-full overflow-auto px-6 py-6">
@@ -264,8 +350,47 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
           </Button>
         </div>
         <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
-          添加后会立刻读取这个网站。页面里有订阅就用订阅，否则读取站内的新链接。右键这条来源可以删除。
+          添加后会立刻读取这个网站。页面里有订阅就用订阅，否则读取站内的新链接。需要登录的页面用下面的学校刷新。右键这条来源可以删除。
         </p>
+      </form>
+      <form className="mt-3" onSubmit={(event) => void saveSchool(event)}>
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={schoolUrl}
+            onChange={(event) => setSchoolUrl(event.target.value)}
+            aria-label="学校页面"
+            placeholder="需要登录的网站，例如 https://example.edu/notices"
+            className="h-8 min-w-72 flex-1 rounded-md border border-border bg-background px-2 text-[13px]"
+          />
+          <input
+            value={schoolUser}
+            onChange={(event) => setSchoolUser(event.target.value)}
+            aria-label="学校账号"
+            placeholder={schoolSaved ? '账号已保存，不改可留空' : '学校账号'}
+            autoComplete="off"
+            className="h-8 min-w-36 rounded-md border border-border bg-background px-2 text-[13px]"
+          />
+          <input
+            value={schoolPassword}
+            onChange={(event) => setSchoolPassword(event.target.value)}
+            aria-label="学校密码"
+            type="password"
+            placeholder={schoolSaved ? '密码已保存，不改可留空' : '学校密码'}
+            autoComplete="off"
+            className="h-8 min-w-36 rounded-md border border-border bg-background px-2 text-[13px]"
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            disabled={refreshingSchool || !schoolUrl.trim() || (!schoolSaved && (!schoolUser.trim() || !schoolPassword))}
+          >
+            {refreshingSchool ? '正在刷新' : '保存并刷新'}
+          </Button>
+        </div>
+        <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
+          填一次页面和账号。软件打开后会在后台登录并读取，新链接直接出现在下面，不用打开页面，也不用勾选。运行期间每 15 分钟再读一次。有验证码时不会提交，原来的条目还在。密码加密存在本机，不进数据库、备份和模型。
+        </p>
+        {schoolMessage ? <p className="mt-2 text-[13px] text-muted-foreground">{schoolMessage}</p> : null}
       </form>
       {sources.length === 0 ? (
         <p className="mt-6 text-[13px] text-muted-foreground">还没有添加信息源。</p>
@@ -275,8 +400,11 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
             <Button
               variant="outline"
               aria-label="全部刷新"
-              disabled={refreshingAll || pendingIds.length > 0}
-              onClick={() => void refreshAll(sources.map((source) => source.id))}
+              disabled={refreshingAll || refreshingSchool || pendingIds.length > 0}
+              onClick={() => {
+                void refreshAll(sources.filter((source) => !isSignedInSource(source)).map((source) => source.id))
+                void refreshSchool()
+              }}
             >
               {refreshingAll ? '正在刷新' : '全部刷新'}
             </Button>
@@ -284,27 +412,40 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
           <ul className="mt-2 space-y-2">
             {sources.map((source) => {
               const refreshing = pendingIds.includes(source.id)
+              const signedIn = isSignedInSource(source)
               return (
                 <li
                   key={source.id}
                   className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2"
-                  onContextMenu={(event) => openMenu(event, source.name, () => removeSource(source.id))}
+                  onContextMenu={(event) => openMenu(event, source.name, () => removeSource(source))}
                 >
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[13px] font-medium">{source.name}</p>
                     <p className="truncate text-[12px] text-muted-foreground" title={source.endpoint}>
                       {categoryLabels[source.category]} · {source.endpoint}
                     </p>
+                    {signedIn ? <p className="text-[12px] text-muted-foreground">软件运行时会在后台刷新，新链接直接出现在下面。</p> : null}
+                    {signedIn && source.last_error?.includes('验证码') ? (
+                      <Button type="button" variant="outline" className="mt-2" onClick={() => showSignedIn(source.endpoint)}>
+                        验证码需要自己完成
+                      </Button>
+                    ) : null}
                     {source.last_error ? <p className="text-[12px] text-destructive">{source.last_error}</p> : null}
                   </div>
                   <Button
                     variant="outline"
                     className="shrink-0"
                     aria-label={`${source.name}刷新`}
-                    disabled={refreshing || refreshingAll}
-                    onClick={() => void refreshSelected(source.id)}
+                    disabled={signedIn ? refreshingSchool || refreshingAll : refreshing || refreshingAll}
+                    onClick={() => {
+                      if (signedIn) {
+                        void refreshSchool(source.endpoint)
+                        return
+                      }
+                      void refreshSelected(source.id)
+                    }}
                   >
-                    {refreshing ? '正在刷新' : '刷新'}
+                    {signedIn ? (refreshingSchool ? '正在刷新' : '刷新') : refreshing ? '正在刷新' : '刷新'}
                   </Button>
                 </li>
               )
@@ -316,28 +457,47 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
         <p className="mt-3 text-[13px] text-destructive">这些来源本次没有更新：{failed.map((source) => source.name).join('、')}。已有条目仍在下面。</p>
       ) : null}
       <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="资讯类别">
-        <Button type="button" variant={category === '' ? 'default' : 'outline'} aria-pressed={category === ''} onClick={() => setCategory('')}>
+        <Button
+          type="button"
+          variant={category === '' && !favoritesOnly ? 'default' : 'outline'}
+          aria-pressed={category === '' && !favoritesOnly}
+          onClick={() => {
+            setFavoritesOnly(false)
+            setCategory('')
+          }}
+        >
           全部
+        </Button>
+        <Button
+          type="button"
+          variant={favoritesOnly ? 'default' : 'outline'}
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly(true)}
+        >
+          已收藏
         </Button>
         {Object.entries(categoryLabels).map(([id, label]) => (
           <Button
             key={id}
             type="button"
-            variant={category === id ? 'default' : 'outline'}
-            aria-pressed={category === id}
-            onClick={() => setCategory(id)}
+            variant={category === id && !favoritesOnly ? 'default' : 'outline'}
+            aria-pressed={category === id && !favoritesOnly}
+            onClick={() => {
+              setFavoritesOnly(false)
+              setCategory(id)
+            }}
           >
             {label}
           </Button>
         ))}
       </div>
-      {itemsQuery.data.items.length === 0 ? (
+      {visibleItems.length === 0 ? (
         <p className="mt-4 text-[13px] text-muted-foreground">
-          {query.trim() ? `没有找到和「${query.trim()}」相关的公开条目。` : '没有匹配的资讯。'}
+          {favoritesOnly ? '还没有收藏的资讯。' : query.trim() ? `没有找到和「${query.trim()}」相关的公开条目。` : '没有匹配的资讯。'}
         </p>
       ) : (
         <ul className="mt-4 space-y-3">
-          {itemsQuery.data.items.map((item) => (
+          {visibleItems.map((item) => (
             <li
               key={item.id}
               className="rounded-2xl bg-card px-3 py-3"
@@ -351,20 +511,38 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
                     {item.time_status === 'confirmed' && item.published_at ? item.published_at.slice(0, 10) : '发布时间待确认'}
                   </p>
                 </div>
-                {item.canonical_url ? (
-                  <a className="text-[12px] underline" href={item.canonical_url} target="_blank" rel="noreferrer">
-                    原文
-                  </a>
-                ) : null}
+                <div className="flex items-center gap-2">
+                  <FavoriteStar
+                    favorited={item.feedback === 'favorite'}
+                    onToggle={() =>
+                      void sendFeedback(session, item.id, item.feedback === 'favorite' ? 'clear' : 'favorite').then(() =>
+                        itemsQuery.refetch(),
+                      )
+                    }
+                  />
+                  {item.canonical_url ? (
+                    <a
+                      className="text-[12px] underline"
+                      href={item.canonical_url}
+                      target={sources.find((row) => row.id === item.source_id && isSignedInSource(row)) ? undefined : '_blank'}
+                      rel="noreferrer"
+                      onClick={(event) => {
+                        const source = sources.find((row) => row.id === item.source_id)
+                        if (!source || !isSignedInSource(source)) return
+                        event.preventDefault()
+                        setFormError(openSignedInWindow(noticeOnPage(item.canonical_url ?? '', source.endpoint), source.endpoint))
+                      }}
+                    >
+                      原文
+                    </a>
+                  ) : null}
+                </div>
               </div>
               {item.summary ? <p className="mt-2 text-[13px] leading-6 text-muted-foreground">{item.summary}</p> : null}
               {item.recommendation_reason ? <p className="mt-2 text-[12px]">{item.recommendation_reason}</p> : null}
               <div className="mt-2 flex gap-2">
                 <Button variant="outline" onClick={() => void sendFeedback(session, item.id, 'read').then(() => itemsQuery.refetch())}>
                   {item.read ? '已读' : '标为已读'}
-                </Button>
-                <Button variant="outline" onClick={() => void sendFeedback(session, item.id, 'favorite').then(() => itemsQuery.refetch())}>
-                  收藏
                 </Button>
                 <Button
                   variant="outline"

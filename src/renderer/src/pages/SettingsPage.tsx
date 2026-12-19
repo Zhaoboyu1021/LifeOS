@@ -17,6 +17,7 @@ import {
   saveProfile,
   testModelConnection,
 } from '@/lib/api'
+import { adaptTextColor, applyTextStyle, themeTextColor } from '@/lib/text-style'
 import { cn } from '@/lib/utils'
 import type {
   AppSettings,
@@ -53,6 +54,9 @@ export function SettingsPage({
   backgroundUrl,
   backgroundPending = false,
   backgroundError = null,
+  textColor = null,
+  textOpacity = 100,
+  onTextStyle = () => undefined,
   modules = ['today', 'information', 'competitions', 'papers', 'calendar', 'todos', 'documents'],
   modulesPending = false,
   onModules = () => undefined,
@@ -80,6 +84,9 @@ export function SettingsPage({
   backgroundUrl: string | null
   backgroundPending?: boolean
   backgroundError?: string | null
+  textColor?: string | null
+  textOpacity?: number
+  onTextStyle?: (color: string | null, opacity: number) => void
   modules?: SidebarModule[]
   modulesPending?: boolean
   onModules?: (modules: SidebarModule[]) => void
@@ -96,7 +103,7 @@ export function SettingsPage({
 }) {
   const [modelForm, setModelForm] = useState(recognition)
   return (
-    <div className="h-full overflow-auto px-6 py-6">
+    <div className="h-full overflow-auto px-6 py-6" data-settings-scroll="" style={{ overflowAnchor: 'none' }}>
       <h1 className="text-[28px] leading-9 font-semibold">设置</h1>
       <MineSection session={session} />
       <FeatureChoices modules={modules} pending={modulesPending} onChange={onModules} />
@@ -104,26 +111,23 @@ export function SettingsPage({
         <h2 className="text-[13px] font-medium text-muted-foreground">外观</h2>
         <div className="mt-3 inline-flex rounded-full bg-muted p-0.5" role="radiogroup" aria-label="主题">
           {themes.map((item) => (
-            <label
+            <button
               key={item.id}
+              type="button"
+              role="radio"
+              aria-checked={theme === item.id}
+              disabled={pending}
+              onClick={() => onTheme(item.id)}
               className={cn(
                 'inline-flex h-7 cursor-pointer items-center rounded-full px-3 text-[13px]',
                 theme === item.id && 'bg-card font-medium shadow-[0_1px_2px_rgba(0,0,0,0.08)]',
               )}
             >
-              <input
-                type="radio"
-                name="theme"
-                value={item.id}
-                className="sr-only"
-                checked={theme === item.id}
-                disabled={pending}
-                onChange={() => onTheme(item.id)}
-              />
               {item.label}
-            </label>
+            </button>
           ))}
         </div>
+        <TextStyleChooser theme={theme} color={textColor} opacity={textOpacity} onChange={onTextStyle} />
         <BackgroundChooser
           background={background}
           backgroundUrl={backgroundUrl}
@@ -618,7 +622,9 @@ function LocalData({ session }: { session: LifeOsSession }) {
     onSuccess: () => {
       setConfirmPurge(false)
       setError(null)
-      setMessage('本机数据已清除。主题和模型地址还在，密钥没有被删。')
+      setMessage('本机数据已清除。主题和模型地址还在，密钥没有被删。登录窗口里的登录和保存的学校账号也已清除。')
+      void window.lifeos?.clearSignedInSession?.()
+      void window.lifeos?.clearSchoolLogin?.()
       refresh()
     },
     onError: (reason: unknown) => setError(reason instanceof ApiError ? reason.message : '没有清除'),
@@ -628,7 +634,7 @@ function LocalData({ session }: { session: LifeOsSession }) {
     <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
       <h2 className="text-[13px] font-medium text-muted-foreground">数据</h2>
       <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
-        导出一个压缩包，换到另一台安装了同一版本 LifeOS 的电脑后可以导入。密钥不在备份里，清除时也不会删掉。
+        导出一个压缩包，换到另一台安装了同一版本 LifeOS 的电脑后可以导入。密钥不在备份里，清除时也不会删掉。登录窗口里的登录和保存的学校账号不在备份里，清除本地数据时会一起删掉。
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button
@@ -797,6 +803,84 @@ function ModelKey({ session }: { session: LifeOsSession }) {
   )
 }
 
+function themeIsDark(theme: AppSettings['theme']): boolean {
+  return theme === 'dark' || (theme === 'system' && document.documentElement.classList.contains('dark'))
+}
+
+function TextStyleChooser({
+  theme,
+  color,
+  opacity,
+  onChange,
+}: {
+  theme: AppSettings['theme']
+  color: string | null
+  opacity: number
+  onChange: (color: string | null, opacity: number) => void
+}) {
+  const dark = themeIsDark(theme)
+  const fallback = themeTextColor(dark)
+  const shown = color ? adaptTextColor(color, dark) : fallback
+  const [draftColor, setDraftColor] = useState(shown)
+  const [draftOpacity, setDraftOpacity] = useState(opacity)
+  useEffect(() => setDraftColor(color ? adaptTextColor(color, dark) : fallback), [color, dark, fallback])
+  useEffect(() => setDraftOpacity(opacity), [opacity])
+  useEffect(() => {
+    applyTextStyle(color, opacity, dark)
+  }, [color, dark, opacity])
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="inline-flex items-center gap-2 text-[13px]">
+          字体颜色
+          <input
+            type="color"
+            aria-label="字体颜色"
+            value={draftColor}
+            onChange={(event) => {
+              const next = event.target.value
+              setDraftColor(next)
+              applyTextStyle(next, draftOpacity, dark)
+              onChange(next, draftOpacity)
+            }}
+            className="h-8 w-10 cursor-pointer rounded-full border-0 bg-transparent p-0"
+          />
+        </label>
+        <label className="inline-flex min-w-56 flex-1 items-center gap-2 text-[13px]">
+          不透明度
+          <input
+            type="range"
+            min={20}
+            max={100}
+            aria-label="字体不透明度"
+            value={draftOpacity}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              setDraftOpacity(next)
+              applyTextStyle(color, next, dark)
+            }}
+            onPointerUp={(event) => onChange(color, Number(event.currentTarget.value))}
+            onKeyUp={(event) => onChange(color, Number(event.currentTarget.value))}
+            className="min-w-0 flex-1"
+          />
+          <span className="w-10 tabular-nums">{draftOpacity}%</span>
+        </label>
+        <button
+          type="button"
+          onClick={() => {
+            applyTextStyle(null, 100, dark)
+            onChange(null, 100)
+          }}
+          className="h-8 rounded-full bg-muted px-3 text-[13px]"
+        >
+          恢复主题颜色
+        </button>
+      </div>
+      <p className="mt-2 text-[12px] leading-5 text-muted-foreground">没有单独选颜色时，深色模式用浅色字，浅色模式用深色字。自己选的颜色会保留色相，深色模式调亮，浅色模式调暗。</p>
+    </div>
+  )
+}
+
 const backgroundTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 function BackgroundChooser({
@@ -824,8 +908,8 @@ function BackgroundChooser({
       setLocalError('图片是空的')
       return
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setLocalError('图片超过 8 MB')
+    if (file.size > 30 * 1024 * 1024) {
+      setLocalError('图片超过 30 MB')
       return
     }
     if (file.type && !backgroundTypes.has(file.type)) {
@@ -856,7 +940,7 @@ function BackgroundChooser({
     <div className="mt-4 border-t border-border pt-3">
       <h3 className="text-[13px] font-medium">背景</h3>
       <p className="mt-1 text-[12px] leading-5 text-muted-foreground">
-        上传一张 PNG、JPG、WEBP 或 GIF，铺在窗口后面。卡片仍用原来的底色。图片只留在这台电脑，会跟着备份走，清除本地数据时会删掉，不会发给模型。
+        上传一张 PNG、JPG、WEBP 或 GIF，铺在窗口后面。超过 2 MB 会自动缩小到适合窗口的大小，超过 30 MB 的不收。卡片仍用原来的底色。图片只留在这台电脑，会跟着备份走，清除本地数据时会删掉，不会发给模型。
       </p>
       {backgroundUrl ? (
         <img src={backgroundUrl} alt="当前背景" className="mt-3 h-24 w-full rounded-xl object-cover" />

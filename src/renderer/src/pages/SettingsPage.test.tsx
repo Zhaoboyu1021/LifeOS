@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { adaptTextColor } from '@/lib/text-style'
 import { SettingsPage } from '@/pages/SettingsPage'
 
 function renderSettings(fetchMock: ReturnType<typeof vi.fn>) {
@@ -51,6 +52,51 @@ const savedProfile = {
 }
 
 describe('设置页数据', () => {
+  it('切换主题用可见按钮，不滚动设置页', () => {
+    const onTheme = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPage
+          session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+          theme="system"
+          windowClose="tray"
+          openAtLogin={false}
+          loginState={null}
+          systemCalendar={false}
+          systemCalendarError={null}
+          recognition={{ mode: 'local', base_url: null, model: null }}
+          pending={false}
+          error={null}
+          onTheme={onTheme}
+          onWindowClose={() => undefined}
+          onOpenAtLogin={() => undefined}
+          onSystemCalendar={() => undefined}
+          background={false}
+          backgroundUrl={null}
+          onBackgroundFile={() => undefined}
+          onClearBackground={() => undefined}
+          onRecognition={() => undefined}
+        />
+      </QueryClientProvider>,
+    )
+    const scroller = document.querySelector<HTMLElement>('[data-settings-scroll]')
+    expect(scroller).toBeTruthy()
+    if (scroller) scroller.scrollTop = 320
+    fireEvent.click(screen.getByRole('radio', { name: '深色' }))
+    expect(onTheme).toHaveBeenCalledWith('dark')
+    expect(screen.getByRole('radio', { name: '深色' }).tagName).toBe('BUTTON')
+    expect(document.querySelector('input[name="theme"]')).toBeNull()
+    expect(scroller?.scrollTop).toBe(320)
+  })
+
   it('系统日历开关交给设置保存', () => {
     const onSystemCalendar = vi.fn()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -108,7 +154,7 @@ describe('设置页数据', () => {
     expect(screen.getByRole('dialog', { name: '清除本地数据' })).toBeTruthy()
     expect(calls.some((call) => call.startsWith('POST'))).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: '确认清除' }))
-    expect(await screen.findByText('本机数据已清除。主题和模型地址还在，密钥没有被删。')).toBeTruthy()
+    expect(await screen.findByText('本机数据已清除。主题和模型地址还在，密钥没有被删。登录窗口里的登录和保存的学校账号也已清除。')).toBeTruthy()
     expect(calls.some((call) => call.includes('/api/v1/data/purge'))).toBe(true)
   })
 
@@ -335,5 +381,92 @@ describe('设置页数据', () => {
     expect(screen.getByRole('button', { name: '上传图片' })).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
     delete window.lifeos
+  })
+
+  it('可以选择字体颜色和不透明度，也可以恢复默认', () => {
+    const onTextStyle = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPage
+          session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+          theme="light"
+          windowClose="tray"
+          openAtLogin={false}
+          loginState={null}
+          systemCalendar={false}
+          systemCalendarError={null}
+          background={false}
+          backgroundUrl={null}
+          textColor={null}
+          textOpacity={100}
+          recognition={{ mode: 'local', base_url: null, model: null }}
+          pending={false}
+          error={null}
+          onTheme={() => undefined}
+          onWindowClose={() => undefined}
+          onOpenAtLogin={() => undefined}
+          onSystemCalendar={() => undefined}
+          onTextStyle={onTextStyle}
+          onBackgroundFile={() => undefined}
+          onClearBackground={() => undefined}
+          onRecognition={() => undefined}
+        />
+      </QueryClientProvider>,
+    )
+    const slider = screen.getByLabelText('字体不透明度')
+    fireEvent.change(slider, { target: { value: '80' } })
+    fireEvent.pointerUp(slider)
+    expect(onTextStyle).toHaveBeenCalledWith(null, 80)
+    fireEvent.change(screen.getByLabelText('字体颜色'), { target: { value: '#112233' } })
+    expect(onTextStyle).toHaveBeenCalledWith('#112233', 80)
+    fireEvent.click(screen.getByRole('button', { name: '恢复主题颜色' }))
+    expect(onTextStyle).toHaveBeenCalledWith(null, 100)
+  })
+
+  it('深色模式里会把选过的深色调亮', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+      }),
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPage
+          session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }}
+          theme="dark"
+          windowClose="tray"
+          openAtLogin={false}
+          loginState={null}
+          systemCalendar={false}
+          systemCalendarError={null}
+          background={false}
+          backgroundUrl={null}
+          textColor="#112233"
+          textOpacity={100}
+          recognition={{ mode: 'local', base_url: null, model: null }}
+          pending={false}
+          error={null}
+          onTheme={() => undefined}
+          onWindowClose={() => undefined}
+          onOpenAtLogin={() => undefined}
+          onSystemCalendar={() => undefined}
+          onBackgroundFile={() => undefined}
+          onClearBackground={() => undefined}
+          onRecognition={() => undefined}
+        />
+      </QueryClientProvider>,
+    )
+    expect((screen.getByLabelText('字体颜色') as HTMLInputElement).value).toBe(adaptTextColor('#112233', true))
   })
 })

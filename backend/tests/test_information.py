@@ -58,6 +58,35 @@ def test_arxiv_fixture_is_not_imported_twice(client: TestClient, monkeypatch) ->
     assert {item["arxiv_id"] for item in papers} == REAL_PAPERS
     assert all(item["chinese_summary"] is None for item in papers)
     assert all(item["published_at"] for item in papers)
+    assert all(item["feedback"] is None for item in papers)
+
+
+def test_paper_list_returns_favorite_and_clears_it(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr("app.information.http_get", lambda url: _fixture("arxiv-api.xml"))
+    source = _source(client)
+    fetched = client.post(f"/api/v1/sources/{source['id']}/fetch", headers=auth_headers())
+    assert fetched.status_code == 200, fetched.text
+    papers = client.get("/api/v1/papers", headers=auth_headers()).json()["items"]
+    target = next(item for item in papers if item["arxiv_id"] == "2612.11716")
+    saved = client.post(
+        f"/api/v1/information/{target['information_item_id']}/feedback",
+        headers=auth_headers(),
+        json={"action": "favorite"},
+    )
+    assert saved.status_code == 200, saved.text
+    listed = client.get("/api/v1/papers", headers=auth_headers()).json()["items"]
+    favorited = next(item for item in listed if item["arxiv_id"] == "2612.11716")
+    other = next(item for item in listed if item["arxiv_id"] == "2612.11717")
+    assert favorited["feedback"] == "favorite"
+    assert other["feedback"] is None
+    cleared = client.post(
+        f"/api/v1/information/{target['information_item_id']}/feedback",
+        headers=auth_headers(),
+        json={"action": "clear"},
+    )
+    assert cleared.status_code == 200, cleared.text
+    remaining = client.get("/api/v1/papers", headers=auth_headers()).json()["items"]
+    assert next(item for item in remaining if item["arxiv_id"] == "2612.11716")["feedback"] is None
 
 
 def test_rss_fixture_keeps_the_real_title(client: TestClient, monkeypatch) -> None:
@@ -251,6 +280,50 @@ def test_profile_tag_keeps_related_items_and_search_still_finds_others(client: T
     searched = client.get("/api/v1/information", headers=auth_headers(), params={"q": "数学建模"}).json()["items"]
     assert searched
     assert all("数学建模" in item["title"] for item in searched)
+
+
+def test_favorited_item_stays_when_interests_hide_unmatched(client: TestClient, monkeypatch) -> None:
+    def getter(url: str) -> str:
+        if "mcm" in url:
+            return _fixture("mcm-home.html")
+        return _fixture("arxiv-api.xml")
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    papers = _source(client, name="arXiv")
+    contests = _source(
+        client,
+        name="全国大学生数学建模竞赛",
+        source_type="web",
+        endpoint="https://www.mcm.edu.cn/",
+        category="competition",
+    )
+    client.post(f"/api/v1/sources/{papers['id']}/fetch", headers=auth_headers())
+    client.post(f"/api/v1/sources/{contests['id']}/fetch", headers=auth_headers())
+    client.post("/api/v1/profile/identity", headers=auth_headers(), json={"identity_type": "student"})
+    saved = client.post(
+        "/api/v1/interests",
+        headers=auth_headers(),
+        json={"kind": "custom", "value": "科研前沿", "origin": "explicit"},
+    )
+    assert saved.status_code == 200, saved.text
+    hidden = client.get("/api/v1/information", headers=auth_headers(), params={"q": "数学建模"}).json()["items"]
+    assert hidden
+    marked = client.post(
+        f"/api/v1/information/{hidden[0]['id']}/feedback",
+        headers=auth_headers(),
+        json={"action": "favorite"},
+    )
+    assert marked.status_code == 200, marked.text
+    titles = [item["title"] for item in client.get("/api/v1/information", headers=auth_headers()).json()["items"]]
+    assert hidden[0]["title"] in titles
+    cleared = client.post(
+        f"/api/v1/information/{hidden[0]['id']}/feedback",
+        headers=auth_headers(),
+        json={"action": "clear"},
+    )
+    assert cleared.status_code == 200, cleared.text
+    remaining = [item["title"] for item in client.get("/api/v1/information", headers=auth_headers()).json()["items"]]
+    assert hidden[0]["title"] not in remaining
 
 
 def test_interest_changes_rank_without_changing_the_records(client: TestClient, monkeypatch) -> None:
