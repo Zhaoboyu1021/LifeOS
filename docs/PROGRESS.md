@@ -1,6 +1,6 @@
 # 开发进度
 
-最后更新：2026-12-19。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。当前准备发布 1.5.0。已发布的 1.4.0 说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.4.0)，包含 Apple Silicon 和 Windows 安装包。1.3.1 仍在 [v1.3.1](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
+最后更新：2026-12-19。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.5.0 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.5.0)，包含 Apple Silicon 和 Windows 安装包。1.4.0 仍在 [v1.4.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.4.0)。1.3.1 仍在 [v1.3.1](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
 
 ## 环境检查
 
@@ -320,7 +320,7 @@ Phase 6 追加的检查：
 
 ## 已知限制
 
-- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1 和 1.4.0 同时发布 Apple Silicon 和 Windows。1.5.0 准备用同一方式发布。v1.3.0 不发布安装包。
+- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1、1.4.0 和 1.5.0 同时发布 Apple Silicon 和 Windows。v1.3.0 不发布安装包。
 - macOS 包是 ad-hoc 签名，没有 Developer ID 和公证。另一台 Mac 会被 Gatekeeper 拦住。安装包使用 Electron 默认图标。
 - 开机启动选项可以保存，但本机未签名包无法向 macOS 登记登录项，日志出现 `Operation not permitted`。
 - Windows 安装包没有代码签名。图片识别使用包内的中文小模型；macOS 仍用系统 Vision。
