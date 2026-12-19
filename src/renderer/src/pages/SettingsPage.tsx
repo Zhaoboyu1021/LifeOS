@@ -249,7 +249,7 @@ export function SettingsPage({
       <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">关于</h2>
         <p className="mt-2 text-[13px] leading-6 text-muted-foreground">
-          LifeOS 1.4.0。本地优先的个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
+          LifeOS 1.5.0。本地优先的个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
         </p>
         <DataDirectory />
       </section>

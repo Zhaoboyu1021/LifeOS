@@ -1,6 +1,6 @@
 # 开发进度
 
-最后更新：2026-12-19。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.4.0 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.4.0)，包含 Apple Silicon 和 Windows 安装包。1.3.1 仍在 [v1.3.1](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
+最后更新：2026-12-19。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。当前准备发布 1.5.0。已发布的 1.4.0 说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.4.0)，包含 Apple Silicon 和 Windows 安装包。1.3.1 仍在 [v1.3.1](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
 
 ## 环境检查
 
@@ -170,6 +170,19 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 
 提交前：前端 23 个测试通过，后端 105 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.2.0` 指向这次提交，macOS 安装包由该标签的构建上传到 Release。Windows 任务仍会在读取中文测试文件时失败，这次也不发布 Windows 安装包。
 
+## 1.5.0 相对 1.4.0
+
+数据目录没有变。数据库迁移版本从 `0006_repeat` 升到 `0007_signed_page`。打开 1.5.0 时，本机已有数据会自动迁移。1.4.0 导出的备份不能导入 1.5.0，因为导入只接受同一数据库版本。Mac 和 Windows 使用同一套功能。图片识别仍是 macOS 用系统 Vision、Windows 用安装包里的中文小模型。写入系统日历仍只有 macOS 能做。
+
+- 资讯页可以保存一次学校页面和账号。软件打开后在后台登录并读取通知，有验证码时不提交。密码加密存在本机，不进数据库、备份或模型。
+- 学校通知按地址里的通知编号去重。点「原文」会在已登录的窗口里打开这一条。删掉需要登录的来源时，这个保存的页面也不会在重启后加回来。
+- 问秘书学校通知时，回答用本机已经读到的内容，并给出这条自己的原文。公文通知会在本机抽出 PDF 文字。
+- 资讯、竞赛和科研的收藏改成星星。点一下变亮，再点取消。「已收藏」只显示收藏过的条目。
+- 设置的外观里可以选字体颜色和不透明度。没有单独选颜色时，深色模式用浅色字，浅色模式用深色字。
+- 秘书输入框回车即发送，Shift 加回车仍换行。
+
+提交前：前端 72 个测试通过，后端 138 个测试通过，主进程和渲染进程类型检查通过。标签 `v1.5.0` 指向这次提交。macOS 和 Windows 安装包由该标签的构建上传。
+
 ## 1.4.0 相对 1.3.1
 
 数据目录和数据库迁移版本没有变。1.3.1 的备份可以导入 1.4.0。Mac 和 Windows 使用同一套功能。图片识别仍是 macOS 用系统 Vision、Windows 用安装包里的中文小模型。写入系统日历仍只有 macOS 能做。
@@ -307,7 +320,7 @@ Phase 6 追加的检查：
 
 ## 已知限制
 
-- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1 和 1.4.0 同时发布 Apple Silicon 和 Windows。v1.3.0 不发布安装包。
+- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1 和 1.4.0 同时发布 Apple Silicon 和 Windows。1.5.0 准备用同一方式发布。v1.3.0 不发布安装包。
 - macOS 包是 ad-hoc 签名，没有 Developer ID 和公证。另一台 Mac 会被 Gatekeeper 拦住。安装包使用 Electron 默认图标。
 - 开机启动选项可以保存，但本机未签名包无法向 macOS 登记登录项，日志出现 `Operation not permitted`。
 - Windows 安装包没有代码签名。图片识别使用包内的中文小模型；macOS 仍用系统 Vision。
