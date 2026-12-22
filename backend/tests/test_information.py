@@ -492,6 +492,30 @@ def test_search_uses_the_web_unless_the_query_mentions_research(client: TestClie
     assert paper_source["source_type"] == "arxiv"
 
 
+def test_obfuscated_internship_titles_are_read_from_the_job_page(client: TestClient, monkeypatch) -> None:
+    listing = (
+        '<a class="title" href="https://www.shixiseng.com/intern/inn_cs" '
+        'title="&#xe0d6算机软件实习生">&#xe0d6算机软件实习生</a>'
+    )
+    detail = '<div class="new_job_name"><span>计算机软件实习生</span></div>'
+
+    def getter(url: str) -> str:
+        if "/intern/inn_cs" in url:
+            return detail
+        return listing
+
+    monkeypatch.setattr("app.information.http_get", getter)
+    response = client.post(
+        "/api/v1/information/search",
+        headers=auth_headers(),
+        json={"q": "实习", "major": "计算机", "role": ""},
+    )
+    assert response.status_code == 200, response.text
+    titles = [item["title"] for item in response.json()["items"]]
+    assert titles == ["计算机软件实习生"]
+    assert response.json()["items"][0]["canonical_url"] == "https://www.shixiseng.com/intern/inn_cs"
+
+
 def test_internship_link_text_is_a_job_title() -> None:
     items = parse_internship_listing(
         '<a href="https://www.shixiseng.com/intern/inn_algo">算法实习</a>',

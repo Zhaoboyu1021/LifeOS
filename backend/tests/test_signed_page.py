@@ -320,6 +320,12 @@ def test_list_page_text_is_not_kept_as_a_notice_excerpt(client: TestClient) -> N
         json={"summary": "研究生院办公室 学校通知公告 2026-12-01 09:00:00"},
     )
     assert metadata.status_code == 422
+    header = client.post(
+        f"/api/v1/information/{item['id']}/excerpt",
+        headers=auth_headers(),
+        json={"summary": "教务部（研究生院） 教学信息 2026-12-21 15:55:02"},
+    )
+    assert header.status_code == 422
     needed = client.post(
         "/api/v1/assistant/notice-excerpts",
         headers=auth_headers(),

@@ -16,6 +16,30 @@ const empty: DashboardToday = {
 }
 
 describe('空的一天', () => {
+  it('新资讯带上分流说明和原文链接', () => {
+    render(
+      <TodayPage
+        data={{
+          ...empty,
+          new_information: [
+            {
+              id: 'info-1',
+              title: '报名即将截止的竞赛',
+              category: 'competition',
+              published_at: '2026-12-18T00:00:00Z',
+              fetched_at: '2026-12-19T00:00:00Z',
+              canonical_url: 'https://contest.example/notice',
+              route: 'remind',
+            },
+          ],
+        }}
+      />,
+    )
+    expect(screen.getByText(/临近截止/)).toBeTruthy()
+    expect(screen.getByText(/报名即将截止的竞赛/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: '原文' }).getAttribute('href')).toBe('https://contest.example/notice')
+  })
+
   it('显示问候和各区块的空状态，不显示写死的统计数字', () => {
     render(<TodayPage data={empty} />)
     expect(screen.getByRole('heading', { name: '你好，小林' })).toBeTruthy()

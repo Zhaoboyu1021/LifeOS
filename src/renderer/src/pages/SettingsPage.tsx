@@ -10,6 +10,8 @@ import {
   downloadDataExport,
   fetchInterests,
   fetchModelStatus,
+  fetchRankWeights,
+  resetRankWeights,
   chooseIdentity,
   fetchProfile,
   importDataExport,
@@ -57,7 +59,7 @@ export function SettingsPage({
   textColor = null,
   textOpacity = 100,
   onTextStyle = () => undefined,
-  modules = ['today', 'information', 'competitions', 'papers', 'calendar', 'todos', 'documents'],
+  modules = ['today', 'information', 'competitions', 'papers', 'calendar', 'todos', 'timer', 'documents'],
   modulesPending = false,
   onModules = () => undefined,
   recognition,
@@ -249,7 +251,7 @@ export function SettingsPage({
       <section className="mt-3 max-w-xl rounded-2xl bg-card px-4 py-4">
         <h2 className="text-[13px] font-medium text-muted-foreground">关于</h2>
         <p className="mt-2 text-[13px] leading-6 text-muted-foreground">
-          LifeOS 1.5.0。本地优先的个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
+          LifeOS 1.6.0。本地优先的个人秘书。日历、待办和提醒都保存在这台电脑的 SQLite 里。
         </p>
         <DataDirectory />
       </section>
@@ -266,6 +268,7 @@ const moduleChoices: { id: SidebarModule; label: string }[] = [
   { id: 'papers', label: '科研' },
   { id: 'calendar', label: '日历' },
   { id: 'todos', label: '待办' },
+  { id: 'timer', label: '计时' },
   { id: 'documents', label: '识别' },
 ]
 
@@ -490,6 +493,7 @@ function MineSection({ session }: { session: LifeOsSession }) {
         </form>
       ) : null}
       <ProfileTags session={session} />
+      <RankWeights session={session} />
     </section>
   )
 }
@@ -585,6 +589,55 @@ function ProfileTags({ session }: { session: LifeOsSession }) {
         </form>
       ) : null}
       {message ? <p className="mt-3 text-[13px]">{message}</p> : null}
+    </div>
+  )
+}
+
+function RankWeights({ session }: { session: LifeOsSession }) {
+  const queryClient = useQueryClient()
+  const weights = useQuery({ queryKey: ['rank-weights'], queryFn: () => fetchRankWeights(session) })
+  const reset = useMutation({
+    mutationFn: () => resetRankWeights(session),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['rank-weights'] })
+      void queryClient.invalidateQueries({ queryKey: ['information'] })
+      void queryClient.invalidateQueries({ queryKey: ['today'] })
+    },
+  })
+  const rows = weights.data
+    ? [
+        ['相关性', weights.data.alpha],
+        ['紧迫程度', weights.data.beta],
+        ['来源可信度', weights.data.gamma],
+        ['历史反馈', weights.data.delta],
+      ]
+    : []
+  return (
+    <div className="mt-4 border-t border-border pt-4">
+      <h3 className="text-[13px] font-medium text-muted-foreground">排序权重</h3>
+      <p className="mt-2 text-[12px] leading-5 text-muted-foreground">
+        综合评分由相关性、紧迫程度、来源可信度和历史反馈加权得到。反馈会在小范围内调整这些权重。
+      </p>
+      {weights.isLoading ? <p className="mt-3 text-[13px] text-muted-foreground">正在读取排序权重。</p> : null}
+      {weights.isError ? <p className="mt-3 text-[13px] text-destructive">排序权重读取失败。</p> : null}
+      {rows.length > 0 ? (
+        <ul className="mt-3 space-y-1 text-[13px]">
+          {rows.map(([label, value]) => (
+            <li key={label}>
+              {label} {Math.round(Number(value) * 100)}%
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <button
+        type="button"
+        disabled={reset.isPending}
+        onClick={() => reset.mutate()}
+        className="mt-3 h-8 rounded-full bg-muted px-4 text-[13px] disabled:opacity-40"
+      >
+        恢复默认排序权重
+      </button>
+      {reset.isError ? <p className="mt-2 text-[13px] text-destructive">默认权重没有恢复。</p> : null}
     </div>
   )
 }

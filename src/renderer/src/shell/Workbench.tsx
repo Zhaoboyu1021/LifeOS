@@ -1,4 +1,4 @@
-import { BookOpen, Calendar, CalendarDays, ListTodo, Newspaper, PanelLeft, ScanText, Settings, Trophy } from 'lucide-react'
+import { BookOpen, Calendar, CalendarDays, ListTodo, Newspaper, PanelLeft, ScanText, Settings, Timer, Trophy } from 'lucide-react'
 import { useEffect, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
@@ -6,7 +6,7 @@ import { SecretaryPanel } from '@/pages/SecretaryPanel'
 import { SECRETARY_MAX, SECRETARY_MIN, SIDEBAR_MAX, SIDEBAR_MIN, useUiStore } from '@/store'
 import type { LifeOsSession, SidebarModule } from '@/types'
 
-export type PageId = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'documents' | 'settings'
+export type PageId = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'timer' | 'documents' | 'settings'
 
 const items: { id: PageId; label: string; icon: typeof CalendarDays }[] = [
   { id: 'today', label: '今日', icon: CalendarDays },
@@ -15,6 +15,7 @@ const items: { id: PageId; label: string; icon: typeof CalendarDays }[] = [
   { id: 'papers', label: '科研', icon: BookOpen },
   { id: 'calendar', label: '日历', icon: Calendar },
   { id: 'todos', label: '待办', icon: ListTodo },
+  { id: 'timer', label: '计时', icon: Timer },
   { id: 'documents', label: '识别', icon: ScanText },
   { id: 'settings', label: '设置', icon: Settings },
 ]
@@ -26,6 +27,7 @@ const titles: Record<PageId, string> = {
   papers: '科研',
   calendar: '日历',
   todos: '待办',
+  timer: '计时',
   documents: '识别',
   settings: '设置',
 }

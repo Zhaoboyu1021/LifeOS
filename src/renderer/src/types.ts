@@ -46,6 +46,8 @@ export type InfoItem = {
   category: string
   published_at: string | null
   fetched_at: string
+  canonical_url?: string | null
+  route?: 'remind' | 'briefing' | 'display' | 'filter' | null
 }
 
 export type DueItem = {
@@ -72,7 +74,7 @@ export type RecognitionSettings = {
   model: string | null
 }
 
-export type SidebarModule = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'documents'
+export type SidebarModule = 'today' | 'information' | 'competitions' | 'papers' | 'calendar' | 'todos' | 'timer' | 'documents'
 
 export type AppSettings = {
   theme: 'light' | 'dark' | 'system'
@@ -150,6 +152,15 @@ export type InformationRecord = {
   read: boolean
   feedback: 'favorite' | 'interested' | 'registered' | 'not_interested' | null
   score: number
+  route: 'remind' | 'briefing' | 'display' | 'filter'
+  deadline_status: 'confirmed' | 'unconfirmed' | null
+}
+
+export type RankWeights = {
+  alpha: number
+  beta: number
+  gamma: number
+  delta: number
 }
 
 export type CompetitionRecord = {
@@ -288,6 +299,17 @@ export type TodoDetail = {
   updated_at: string
 }
 
+export type TodoCalendarResult = {
+  todo: TodoDetail
+  event: CalendarEventRecord
+  conflicts: ScheduleConflict[]
+}
+
+export type TodoCalendarSyncResult = {
+  status: 'reminded' | 'synced'
+  message: string
+}
+
 export type LifeOsSession = {
   baseUrl: string
   token: string
@@ -335,6 +357,11 @@ export type ConversationMessage = {
   placement?: Placement | null
 }
 
+export type AssistantTimer = {
+  action: 'start' | 'pause' | 'resume' | 'reset'
+  minutes?: number | null
+}
+
 export type AssistantReply = {
   conversation_id: string
   message_id: string
@@ -344,6 +371,7 @@ export type AssistantReply = {
   rejected_tools: string[]
   available: boolean
   placement?: Placement | null
+  timer?: AssistantTimer | null
 }
 
 declare global {

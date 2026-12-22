@@ -58,7 +58,20 @@ export function TodayPage({ data }: { data: DashboardToday }) {
         <Section title="新发现的资讯" empty="还没有资讯">
           {data.new_information.length === 0
             ? '还没有资讯'
-            : data.new_information.map((item) => <p key={item.id}>{item.title}</p>)}
+            : data.new_information.map((item) => (
+                <p key={item.id}>
+                  {item.route === 'remind' ? '临近截止 · ' : item.route === 'briefing' ? '建议先看 · ' : ''}
+                  {item.title}
+                  {item.canonical_url ? (
+                    <>
+                      {' '}
+                      <a className="underline" href={item.canonical_url} target="_blank" rel="noreferrer">
+                        原文
+                      </a>
+                    </>
+                  ) : null}
+                </p>
+              ))}
         </Section>
         <Section title="每日简报" empty="每日简报还没有生成">
           {data.briefing ?? '每日简报还没有生成'}

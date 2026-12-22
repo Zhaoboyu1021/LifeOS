@@ -89,6 +89,8 @@ class InfoOut(BaseModel):
     category: str
     published_at: datetime | None
     fetched_at: datetime
+    canonical_url: str | None = None
+    route: Literal["remind", "briefing", "display", "filter"] | None = None
 
 
 class DueOut(BaseModel):
@@ -125,7 +127,7 @@ class RecognitionSettings(BaseModel):
     model: str | None = None
 
 
-SidebarModule = Literal["today", "information", "competitions", "papers", "calendar", "todos", "documents"]
+SidebarModule = Literal["today", "information", "competitions", "papers", "calendar", "todos", "timer", "documents"]
 
 
 class SettingsOut(BaseModel):
@@ -259,6 +261,21 @@ class TodoDetail(BaseModel):
 
 class TodoList(BaseModel):
     items: list[TodoDetail]
+
+
+class TodoCalendarOut(BaseModel):
+    todo: TodoDetail
+    event: EventOut
+    conflicts: list[ConflictOut]
+
+
+class TodoCalendarSyncIn(BaseModel):
+    target: Literal["reminder", "system_calendar"]
+
+
+class TodoCalendarSyncOut(BaseModel):
+    status: Literal["reminded", "synced"]
+    message: str
 
 
 class NotificationOut(BaseModel):
@@ -502,6 +519,8 @@ class InformationOut(BaseModel):
     read: bool
     feedback: Literal["favorite", "interested", "registered", "not_interested"] | None
     score: int
+    route: Literal["remind", "briefing", "display", "filter"]
+    deadline_status: Literal["confirmed", "unconfirmed"] | None = None
 
 
 class InformationList(BaseModel):
@@ -676,6 +695,11 @@ class MessageList(BaseModel):
     confirmations: list[ConfirmationOut]
 
 
+class TimerCommandOut(BaseModel):
+    action: Literal["start", "pause", "resume", "reset"]
+    minutes: int | None = None
+
+
 class AssistantReply(BaseModel):
     conversation_id: str
     message_id: str
@@ -685,7 +709,15 @@ class AssistantReply(BaseModel):
     rejected_tools: list[str]
     available: bool
     placement: PlacementOut | None = None
+    timer: TimerCommandOut | None = None
 
 
 class ConfirmationDecision(BaseModel):
     decision: Literal["confirm", "reject"]
+
+
+class RankWeightsOut(BaseModel):
+    alpha: float
+    beta: float
+    gamma: float
+    delta: float

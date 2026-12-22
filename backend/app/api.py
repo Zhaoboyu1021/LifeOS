@@ -45,6 +45,7 @@ from app.information import (
     update_source,
 )
 from app.models import Conversation, InformationItem, InformationSource
+from app.ranking import RankedInformation, load_weights, rank_item, reset_weights, active_interests
 from app.files.extract import pdf_plain_text
 from app.files.service import (
     confirm_import,
@@ -109,6 +110,7 @@ from app.schemas import (
     SearchOut,
     PaperList,
     PaperOut,
+    RankWeightsOut,
     RefreshOut,
     SignedFailureIn,
     SignedFailureOut,
@@ -151,6 +153,9 @@ from app.schemas import (
     ProfileUpdate,
     SettingsOut,
     SettingsPatch,
+    TodoCalendarOut,
+    TodoCalendarSyncIn,
+    TodoCalendarSyncOut,
     TodoDetail,
     TodoIn,
     TodoList,
@@ -167,7 +172,15 @@ from app.services import (
     to_profile_out,
     update_profile,
 )
-from app.todo_service import complete_todo, create_todo, delete_todo, list_todos, update_todo
+from app.todo_service import (
+    add_todo_to_calendar,
+    complete_todo,
+    create_todo,
+    delete_todo,
+    list_todos,
+    sync_todo_calendar,
+    update_todo,
+)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -343,6 +356,16 @@ def reopen_todo(todo_id: str, db: Session = Depends(get_db)) -> TodoDetail:
     return complete_todo(db, todo_id, False)
 
 
+@router.post("/todos/{todo_id}/calendar", response_model=TodoCalendarOut)
+def place_todo_on_calendar(todo_id: str, db: Session = Depends(get_db)) -> TodoCalendarOut:
+    return add_todo_to_calendar(db, todo_id)
+
+
+@router.post("/todos/{todo_id}/calendar/sync", response_model=TodoCalendarSyncOut)
+def sync_todo_on_calendar(todo_id: str, payload: TodoCalendarSyncIn, db: Session = Depends(get_db)) -> TodoCalendarSyncOut:
+    return sync_todo_calendar(db, todo_id, payload.target)
+
+
 @router.get("/notifications", response_model=NotificationList)
 def read_notifications(status: str | None = None, db: Session = Depends(get_db)) -> NotificationList:
     return NotificationList(items=list_notifications(db, status))
@@ -436,7 +459,8 @@ def academic_system() -> AcademicSystemOut:
     return AcademicSystemOut(status="unavailable", message=connector.describe())
 
 
-def _information_out(db: Session, row: InformationItem, score: int, reason: str) -> InformationOut:
+def _information_out(db: Session, ranked: RankedInformation) -> InformationOut:
+    row = ranked.row
     source = db.get(InformationSource, row.source_id) if row.source_id else None
     return InformationOut(
         id=row.id,
@@ -446,7 +470,7 @@ def _information_out(db: Session, row: InformationItem, score: int, reason: str)
         category=row.category,  # type: ignore[arg-type]
         canonical_url=row.canonical_url,
         summary=display_summary(row, source),
-        recommendation_reason=reason,
+        recommendation_reason=ranked.reason,
         published_at=row.published_at,
         fetched_at=row.fetched_at,
         updated_at=row.updated_at,
@@ -454,7 +478,9 @@ def _information_out(db: Session, row: InformationItem, score: int, reason: str)
         time_status=row.time_status,  # type: ignore[arg-type]
         read=row.read_at is not None,
         feedback=row.feedback,  # type: ignore[arg-type]
-        score=score,
+        score=ranked.score,
+        route=ranked.route,
+        deadline_status=ranked.deadline_status,
     )
 
 
@@ -523,7 +549,7 @@ def remove_source(source_id: str, db: Session = Depends(get_db)) -> ActionOut:
 def fetch_one_source(source_id: str, db: Session = Depends(get_db)) -> RefreshOut:
     source, inserted, updated = refresh_source(db, source_id)
     rows = list_information(db, category=None, query=None, include_hidden=True)
-    items = [_information_out(db, row, score, reason) for row, score, reason in rows if row.source_id == source.id]
+    items = [_information_out(db, item) for item in rows if item.row.source_id == source.id]
     return RefreshOut(
         source_id=source.id,
         status=source.last_status or "error",  # type: ignore[arg-type]
@@ -542,7 +568,7 @@ def search_public_information(payload: SearchIn, db: Session = Depends(get_db)) 
         error=error,
         note=note,
         inserted=inserted,
-        items=[_information_out(db, row, score, reason) for row, score, reason in rows],
+        items=[_information_out(db, item) for item in rows],
     )
 
 
@@ -554,7 +580,7 @@ def read_information(
     db: Session = Depends(get_db),
 ) -> InformationList:
     rows = list_information(db, category=category, query=q, include_hidden=include_hidden)
-    return InformationList(items=[_information_out(db, row, score, reason) for row, score, reason in rows])
+    return InformationList(items=[_information_out(db, item) for item in rows])
 
 
 @router.delete("/information/{item_id}", response_model=ActionOut)
@@ -566,7 +592,24 @@ def remove_information(item_id: str, db: Session = Depends(get_db)) -> ActionOut
 @router.post("/information/{item_id}/feedback", response_model=InformationOut)
 def give_feedback(item_id: str, payload: FeedbackIn, db: Session = Depends(get_db)) -> InformationOut:
     row = set_feedback(db, item_id, payload.action)
-    return _information_out(db, row, 0, row.recommendation_reason or "")
+    source = db.get(InformationSource, row.source_id) if row.source_id else None
+    score, components, route = rank_item(db, row, active_interests(db), source)
+    return _information_out(
+        db,
+        RankedInformation(row, score, row.recommendation_reason or "", route, components.deadline_status),
+    )
+
+
+@router.get("/rank-weights", response_model=RankWeightsOut)
+def read_rank_weights(db: Session = Depends(get_db)) -> RankWeightsOut:
+    weights = load_weights(db)
+    return RankWeightsOut(alpha=weights.alpha, beta=weights.beta, gamma=weights.gamma, delta=weights.delta)
+
+
+@router.post("/rank-weights/reset", response_model=RankWeightsOut)
+def restore_rank_weights(db: Session = Depends(get_db)) -> RankWeightsOut:
+    weights = reset_weights(db)
+    return RankWeightsOut(alpha=weights.alpha, beta=weights.beta, gamma=weights.gamma, delta=weights.delta)
 
 
 @router.get("/competitions", response_model=CompetitionList)
@@ -679,6 +722,7 @@ def _assistant_reply(result: dict) -> AssistantReply:
         rejected_tools=result["rejected_tools"],
         available=result["available"],
         placement=PlacementOut.model_validate(raw) if isinstance(raw, dict) else None,
+        timer=result.get("timer") if isinstance(result.get("timer"), dict) else None,
     )
 
 

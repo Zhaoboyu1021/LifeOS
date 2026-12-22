@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { adaptTextColor } from '@/lib/text-style'
@@ -259,7 +259,7 @@ describe('设置页数据', () => {
           loginState={null}
           systemCalendar={false}
           systemCalendarError={null}
-          modules={['today', 'information', 'competitions', 'papers', 'calendar', 'todos', 'documents']}
+          modules={['today', 'information', 'competitions', 'papers', 'calendar', 'todos', 'timer', 'documents']}
           onModules={onModules}
           background={false}
           backgroundUrl={null}
@@ -277,7 +277,7 @@ describe('设置页数据', () => {
       </QueryClientProvider>,
     )
     fireEvent.click(screen.getByRole('checkbox', { name: '科研' }))
-    expect(onModules).toHaveBeenCalledWith(['today', 'information', 'competitions', 'calendar', 'todos', 'documents'])
+    expect(onModules).toHaveBeenCalledWith(['today', 'information', 'competitions', 'calendar', 'todos', 'timer', 'documents'])
   })
 
   it('上传图片和恢复默认都交给设置保存', () => {
@@ -468,5 +468,27 @@ describe('设置页数据', () => {
       </QueryClientProvider>,
     )
     expect((screen.getByLabelText('字体颜色') as HTMLInputElement).value).toBe(adaptTextColor('#112233', true))
+  })
+
+  it('可以恢复默认排序权重', async () => {
+    const calls: string[] = []
+    renderSettings(
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push(`${init?.method ?? 'GET'} ${url}`)
+        if (String(url).endsWith('/interests')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        if (String(url).includes('/rank-weights')) {
+          return new Response(JSON.stringify({ alpha: 0.33, beta: 0.31, gamma: 0.16, delta: 0.2 }), { status: 200 })
+        }
+        if (String(url).endsWith('/model/status')) {
+          return new Response(JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }), { status: 200 })
+        }
+        return new Response(JSON.stringify({}), { status: 200 })
+      }),
+    )
+    expect(await screen.findByText('相关性 33%')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '恢复默认排序权重' }))
+    await waitFor(() => {
+      expect(calls.some((call) => call.includes('POST') && call.includes('/api/v1/rank-weights/reset'))).toBe(true)
+    })
   })
 })

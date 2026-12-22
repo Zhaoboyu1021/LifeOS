@@ -14,12 +14,15 @@ import {
   loginScript,
   noticeClickScript,
   noticeDetailScript,
+  NOTICE_PORTAL_CONTEXT,
   noticeFetchScript,
   noticeHashScript,
   noticeId,
   noticeJsonText,
   plainNoticeHtml,
+  platformPimFollowUp,
   noticeOnSource,
+  type PlatformPimData,
   noticePageStateScript,
   samePortal,
   portalEntry,
@@ -610,7 +613,7 @@ function usableExcerpt(value: unknown): string {
   if (text.includes('您可以拖动模块') || (text.includes('全部信息') && text.includes('收起'))) return ''
   if (/uploadfiles|\/pim\/|https?:\/\//i.test(text)) return ''
   if (!/[\u4e00-\u9fff]/.test(text)) return ''
-  if (text.length < 80 && /\d{4}-\d{2}-\d{2}/.test(text) && /办公室|通知公告/.test(text) && !/[。！？]/.test(text)) return ''
+  if (text.length < 80 && /\d{4}-\d{2}-\d{2}/.test(text) && !/[。！？]/.test(text)) return ''
   return text.slice(0, 800)
 }
 
@@ -678,12 +681,109 @@ function fetchedNotice(value: unknown): { text: string; jsonUrl: string; pdfUrl:
   }
 }
 
+type PortalContext = { prefix: string; website: string; uploadBase: string }
+
+async function readPortalContext(contents: WebContents): Promise<PortalContext | null> {
+  if (contents.isDestroyed() || contents.mainFrame.isDestroyed()) return null
+  for (const frame of contents.mainFrame.framesInSubtree) {
+    const raw = await runScript(frame, NOTICE_PORTAL_CONTEXT, 4000)
+    if (typeof raw !== 'string' || !raw.startsWith('{')) continue
+    try {
+      const parsed = JSON.parse(raw) as { prefix?: unknown; website?: unknown; uploadBase?: unknown }
+      if (typeof parsed.prefix === 'string' && parsed.prefix) {
+        return {
+          prefix: parsed.prefix,
+          website: typeof parsed.website === 'string' ? parsed.website : '0',
+          uploadBase: typeof parsed.uploadBase === 'string' ? parsed.uploadBase : '',
+        }
+      }
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+async function pullNoticeFromApi(
+  contents: WebContents,
+  pimId: string,
+  readPdf?: (data: Buffer) => Promise<string>,
+): Promise<string | null> {
+  const ctx = await readPortalContext(contents)
+  if (!ctx || contents.isDestroyed()) return null
+  let apiHref: string
+  try {
+    apiHref = new URL(`${ctx.prefix}/allPim/getPlatformPimDetail`, contents.getURL()).href
+  } catch {
+    return null
+  }
+  let response: Response
+  try {
+    response = await contents.session.fetch(apiHref, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: new URLSearchParams({ RESOURCE_ID: pimId, IS_WEBSITE: ctx.website }).toString(),
+    })
+  } catch {
+    return null
+  }
+  if (!response.ok) return null
+  let detail: { code?: unknown; data?: unknown }
+  try {
+    detail = (await response.json()) as { code?: unknown; data?: unknown }
+  } catch {
+    return null
+  }
+  if ((detail.code != 200 && detail.code !== '200') || !detail.data || typeof detail.data !== 'object') return null
+  const follow = platformPimFollowUp(detail.data as PlatformPimData, contents.getURL(), ctx.uploadBase)
+  if (follow.text) {
+    const inline = usableExcerpt(follow.text)
+    if (inline) return inline
+  }
+  if (follow.jsonUrl) {
+    const jsonText = usableExcerpt(noticeJsonText(await readSignedText(contents, follow.jsonUrl)))
+    if (jsonText) return jsonText
+  }
+  if (follow.pdfUrl && readPdf) {
+    const pdf = await readSignedPdf(contents, follow.pdfUrl)
+    if (pdf) {
+      const pdfText = usableExcerpt(plainNoticeHtml(await readPdf(pdf)))
+      if (pdfText) return pdfText
+    }
+  }
+  return null
+}
+
+async function resolveNoticeTargets(
+  url: string,
+  listUrl: string,
+): Promise<{ wanted: string | null; list: string | null }> {
+  let wanted = pageAddress(url)
+  let list = pageAddress(listUrl) || wanted
+  if (!wanted) return { wanted: null, list }
+  const pages = await schoolPages().catch(() => [])
+  for (const page of pages) {
+    const saved = pageAddress(page)
+    if (!saved || !samePortal(wanted, saved)) continue
+    wanted = noticeOnSource(wanted, saved)
+    if (!pageAddress(listUrl) || !samePortal(wanted, list ?? '')) list = saved
+    break
+  }
+  if (list) wanted = noticeOnSource(wanted, list)
+  return { wanted, list }
+}
+
 async function collectNoticeBody(
   contents: WebContents,
   pimId: string | null,
   readPdf?: (data: Buffer) => Promise<string>,
 ): Promise<string | null> {
   if (contents.isDestroyed() || contents.mainFrame.isDestroyed()) return null
+  if (pimId) {
+    const fromApi = await pullNoticeFromApi(contents, pimId, readPdf)
+    if (fromApi) return fromApi
+  }
   let best = ''
   for (const frame of contents.mainFrame.framesInSubtree) {
     if (frame.isDestroyed() || frame.detached) continue
@@ -787,8 +887,9 @@ export async function readNoticeExcerpt(
   listUrl: string,
   readPdf?: (data: Buffer) => Promise<string>,
 ): Promise<string | null> {
-  const address = pageAddress(url)
-  const list = pageAddress(listUrl) || address
+  const resolved = await resolveNoticeTargets(url, listUrl)
+  const address = resolved.wanted
+  const list = resolved.list
   if (!address || !list) return null
   await useDirectConnection()
   const win = new BrowserWindow({
@@ -798,10 +899,11 @@ export async function readNoticeExcerpt(
     width: 1100,
     height: 800,
     skipTaskbar: true,
-    focusable: false,
+    focusable: true,
     hiddenInMissionControl: true,
     webPreferences: guestPreferences(),
   })
+  win.setOpacity(0)
   win.setIgnoreMouseEvents(true)
   const contents = win.webContents
   const block = (event: { url: string; preventDefault: () => void }) => {

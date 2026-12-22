@@ -253,6 +253,8 @@ describe('学校登录表单', () => {
     document.body.innerHTML = '<div class="text-details-content">本次公示列出拟获奖研究生名单，公示期为五个工作日。</div>'
     window.location.hash = '#act=sems-demo_detail&pim_id=1002'
     expect(run(NOTICE_BODY)).toBe('本次公示列出拟获奖研究生名单，公示期为五个工作日。')
+    document.body.innerHTML = '<div class="text-details-content">教务部（研究生院） 教学信息 2026-12-21 15:55:02</div>'
+    expect(run(NOTICE_BODY)).toBe('')
     document.body.innerHTML = '<input type="password" /><div class="text-details-content">本次公示列出拟获奖研究生名单，公示期为五个工作日。</div>'
     expect(run(NOTICE_BODY)).toBe('')
     document.body.innerHTML = `
@@ -306,6 +308,19 @@ describe('学校登录表单', () => {
             CATEGORY_TYPE_ID: '1',
             CONTENT_URL: 'uploadfiles/pim/notice.json',
             BELONG_UNIT_NAME: '研究生院办公室 学校通知公告 2026-12-01 09:00:00',
+          },
+        })
+      },
+    }
+    expect(run(noticeFetchScript('1002'))).toBe(JSON.stringify({ jsonUrl: 'http://localhost:3000/files/uploadfiles/pim/notice.json' }))
+    page.Util = {
+      ajax: (options: { url: string; success: (result: unknown) => void }) => {
+        options.success({
+          code: 200,
+          data: {
+            CATEGORY_TYPE_ID: '1',
+            PIM_CONTENT: '教务部（研究生院） 教学信息 2026-12-21 15:55:02',
+            CONTENT_URL: 'uploadfiles/pim/notice.json',
           },
         })
       },

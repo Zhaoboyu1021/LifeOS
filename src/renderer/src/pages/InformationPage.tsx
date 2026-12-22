@@ -9,6 +9,13 @@ import { addInterest, addSiteSource, ApiError, deleteInformation, deleteSource, 
 import { categoryLabels } from '@/lib/tags'
 import type { LifeOsSession, SourceRecord } from '@/types'
 
+const routeLabels: Record<string, string> = {
+  remind: '临近截止',
+  briefing: '建议先看',
+  display: '普通展示',
+  filter: '已过滤',
+}
+
 function isSignedInSource(source: SourceRecord): boolean {
   return source.config.kind === 'signed-in'
 }
@@ -509,6 +516,11 @@ export function InformationPage({ session }: { session: LifeOsSession }) {
                   <p className="mt-1 text-[12px] text-muted-foreground">
                     {item.source_name ?? '未知来源'} · {categoryLabels[item.category]} ·{' '}
                     {item.time_status === 'confirmed' && item.published_at ? item.published_at.slice(0, 10) : '发布时间待确认'}
+                    {item.deadline_status === 'unconfirmed' ? ' · 报名截止待确认' : ''}
+                    {item.deadline_status === 'confirmed' ? ' · 报名截止已确认' : ''}
+                  </p>
+                  <p className="mt-1 text-[12px] text-muted-foreground">
+                    综合评分 {item.score} · {routeLabels[item.route] ?? '普通展示'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">

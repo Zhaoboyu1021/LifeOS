@@ -22,10 +22,12 @@ import { DocumentsPage } from '@/pages/DocumentsPage'
 import { InformationPage } from '@/pages/InformationPage'
 import { PapersPage } from '@/pages/PapersPage'
 import { SettingsPage } from '@/pages/SettingsPage'
+import { TimerPage } from '@/pages/TimerPage'
 import { StudentProfilePage } from '@/pages/StudentProfilePage'
 import { TodayPage } from '@/pages/TodayPage'
 import { TodosPage } from '@/pages/TodosPage'
 import { WelcomePage } from '@/pages/WelcomePage'
+import { useTimerTicker } from '@/lib/timer-store'
 import { Workbench, type PageId } from '@/shell/Workbench'
 import type { AppSettings, IdentityType, LifeOsSession, RecognitionSettings, SidebarModule } from '@/types'
 
@@ -78,6 +80,12 @@ export function App() {
 function SignedIn({ session }: { session: LifeOsSession }) {
   const queryClient = useQueryClient()
   const [page, setPage] = useState<PageId>('today')
+  useTimerTicker()
+  useEffect(() => {
+    const openTimer = () => setPage('timer')
+    window.addEventListener('lifeos-open-timer', openTimer)
+    return () => window.removeEventListener('lifeos-open-timer', openTimer)
+  }, [])
   const profileQuery = useQuery({
     queryKey: ['profile'],
     queryFn: () => fetchProfile(session),
@@ -257,6 +265,7 @@ function SignedIn({ session }: { session: LifeOsSession }) {
       {visiblePage === 'papers' ? <PapersPage session={session} /> : null}
       {visiblePage === 'calendar' ? <CalendarPage session={session} /> : null}
       {visiblePage === 'todos' ? <TodosPage session={session} /> : null}
+      {visiblePage === 'timer' ? <TimerPage /> : null}
       {visiblePage === 'documents' ? <DocumentsPage session={session} /> : null}
       {visiblePage === 'settings' ? (
         <SettingsPage

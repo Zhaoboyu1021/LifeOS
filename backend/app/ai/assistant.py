@@ -11,12 +11,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.briefing import build_briefing
+from app.ai.internship import reply_for_internship
+from app.ai.placement import reply_for_text
+from app.ai.timer_command import reply_for_timer
 from app.ai.provider import ProviderError, chat_completion, message_content
 from app.ai.secrets import key_is_set, model_key, set_model_key
-from app.ai.placement import reply_for_text
 from app.errors import ApiError
 from app.information import (
     add_calendar_candidate,
+    display_summary,
     match_information_for_question,
     set_feedback,
     usable_notice_excerpt,
@@ -50,6 +53,7 @@ SYSTEM_PROMPT = (
     "只返回 JSON："
     '{"answer":"","sources":[""],"tool_calls":[{"name":"query_schedule","arguments":{}}]}'
     "可用工具只有 query_schedule、propose_todo、propose_event、set_feedback。"
+    "不要声称已经开始、暂停或设置倒计时。"
 )
 
 
@@ -148,6 +152,12 @@ def post_message(db: Session, conversation_id: str, content: str, transport=None
     placed = reply_for_text(db, conversation, text)
     if placed is not None:
         return placed
+    internship = reply_for_internship(db, conversation, text)
+    if internship is not None:
+        return internship
+    timed = reply_for_timer(db, conversation, text)
+    if timed is not None:
+        return timed
     matched = match_information_for_question(db, text)
     if matched:
         answer = summarize_information(db, matched)
@@ -528,15 +538,35 @@ def _time_choice(text: str) -> str | None:
 
 
 def _page_summary(excerpt: str) -> str:
-    text = excerpt[:400]
-    cut = max(text.rfind("。"), text.rfind("！"), text.rfind("？"))
-    if cut >= 40:
-        return text[: cut + 1]
-    return text
+    text = " ".join(excerpt.split())
+    if "Abstract:" in text:
+        text = text.split("Abstract:", 1)[1].strip() or text
+    sentences = [part.strip() for part in re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", text) if part.strip()]
+    if not sentences:
+        sentences = [text]
+    brief = ""
+    for sentence in sentences[:2]:
+        if brief and not brief.endswith(("。", "！", "？")):
+            brief += " "
+        brief += sentence
+    if len(brief) > 280:
+        return brief[:280].rstrip("，、；, ") + "…"
+    return brief
+
+
+def _information_intro(row: InformationItem, source: InformationSource | None) -> str:
+    stored = display_summary(row, source)
+    signed = bool(source and isinstance(source.config, dict) and source.config.get("kind") == "signed-in")
+    excerpt = usable_notice_excerpt(stored) if signed else " ".join((stored or "").split())
+    if not signed and len(excerpt) < 20:
+        excerpt = ""
+    if excerpt:
+        return _page_summary(excerpt)
+    return "这条目前只读到了标题。"
 
 
 def summarize_information(db: Session, items: list[InformationItem]) -> str:
-    lines = [f"找到 {len(items)} 条相关通知。"]
+    lines = [f"找到 {len(items)} 条相关资讯。"]
     for row in items:
         source = db.get(InformationSource, row.source_id) if row.source_id else None
         head = f"「{row.title}」"
@@ -548,11 +578,7 @@ def summarize_information(db: Session, items: list[InformationItem]) -> str:
         if extras:
             head += "（" + "，".join(extras) + "）"
         lines.append(head)
-        excerpt = usable_notice_excerpt(row.summary)
-        if excerpt:
-            lines.append(_page_summary(excerpt))
-        else:
-            lines.append("这条目前只读到了标题，正文还没有摘出来。")
+        lines.append(_information_intro(row, source))
     return "\n".join(lines)
 
 

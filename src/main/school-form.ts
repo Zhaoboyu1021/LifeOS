@@ -138,6 +138,60 @@ export function noticeJsonText(raw: string): string {
   }
 }
 
+export type PlatformPimData = {
+  CATEGORY_TYPE_ID?: unknown
+  PIM_CONTENT?: unknown
+  CONTENT_URL?: unknown
+}
+
+export function noticeUploadAbs(pageHref: string, uploadBase: string, path: string, slash: boolean): string {
+  const value = String(path || '').trim()
+  if (!value) return ''
+  if (/^https?:\/\//i.test(value)) return value
+  const base = uploadBase || ''
+  const joined = slash ? `${base.replace(/\/$/, '')}/${value.replace(/^\//, '')}` : `${base}${value}`
+  try {
+    return new URL(joined, pageHref).href
+  } catch {
+    return ''
+  }
+}
+
+export function noticeInlineUsable(text: string): boolean {
+  if (text.length < 20) return false
+  if (/uploadfiles|\/pim\/|https?:\/\//i.test(text)) return false
+  if (!/[\u4e00-\u9fff]/.test(text)) return false
+  if (text.includes('首页') && (text.includes('办事大厅') || text.includes('待办中心'))) return false
+  if (text.length < 80 && /\d{4}-\d{2}-\d{2}/.test(text) && !/[。！？]/.test(text)) return false
+  return !(text.includes('您可以拖动模块') || (text.includes('全部信息') && text.includes('收起')))
+}
+
+export function platformPimFollowUp(
+  data: PlatformPimData,
+  pageHref: string,
+  uploadBase: string,
+): { text?: string; jsonUrl?: string; pdfUrl?: string } {
+  const category = String(data.CATEGORY_TYPE_ID || '')
+  const content = String(data.PIM_CONTENT || '')
+  const contentUrl = String(data.CONTENT_URL || '')
+  if (category === '2' || (/uploadfiles/i.test(content) && /\.pdf(\?|$)/i.test(content))) {
+    const pdfUrl = noticeUploadAbs(pageHref, uploadBase, content, false)
+    return pdfUrl ? { pdfUrl } : {}
+  }
+  const inline = plainNoticeHtml(content)
+  if (noticeInlineUsable(inline)) return { text: inline.slice(0, 800) }
+  const jsonUrl = noticeUploadAbs(pageHref, uploadBase, contentUrl, true)
+  return jsonUrl ? { jsonUrl } : {}
+}
+
+export const NOTICE_PORTAL_CONTEXT = `(() => {
+  const prefix = typeof contextpath === "string" ? contextpath.replace(/\\/$/, "") : ""
+  if (!prefix) return ""
+  const website = String((window.nup && nup.allPim && nup.allPim.website) || "0")
+  const uploadBase = typeof uploadfiles_path === "string" ? uploadfiles_path : ""
+  return JSON.stringify({ prefix, website, uploadBase })
+})()`
+
 export function noticeFetchScript(pimId: string): string {
   const id = JSON.stringify(pimId)
   return `(() => {
@@ -152,7 +206,7 @@ export function noticeFetchScript(pimId: string): string {
       if (/uploadfiles|\\/pim\\/|https?:\\/\\//i.test(text)) return false
       if (!/[\\u4e00-\\u9fff]/.test(text)) return false
       if (text.includes("首页") && (text.includes("办事大厅") || text.includes("待办中心"))) return false
-      if (text.length < 80 && /\\d{4}-\\d{2}-\\d{2}/.test(text) && /办公室|通知公告/.test(text) && !/[。！？]/.test(text)) return false
+      if (text.length < 80 && /\\d{4}-\\d{2}-\\d{2}/.test(text) && !/[。！？]/.test(text)) return false
       return !(text.includes("您可以拖动模块") || (text.includes("全部信息") && text.includes("收起")))
     }
     function ajax(url, param) {
@@ -453,7 +507,7 @@ export const NOTICE_BODY = `(() => {
   }
   function usable(text) {
     if (text.length < 20 || chrome(text)) return false
-    return !(text.length < 80 && /\\d{4}-\\d{2}-\\d{2}/.test(text) && /办公室|通知公告/.test(text) && !/[。！？]/.test(text))
+    return !(text.length < 80 && /\\d{4}-\\d{2}-\\d{2}/.test(text) && !/[。！？]/.test(text))
   }
   const list = [...document.querySelectorAll("li[resource_id].contents-details-list-item, li[name='pim_title'][resource_id]")].filter((node) => {
     const style = getComputedStyle(node)

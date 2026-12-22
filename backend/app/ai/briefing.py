@@ -5,7 +5,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.information import list_information
 from app.models import AppSetting, CalendarEvent, TodoItem, utcnow
+from app.ranking import briefing_lines
 from app.recurrence import as_utc, expand_occurrences, ranges_overlap
 
 BRIEFING_KEY = "daily_briefing"
@@ -31,6 +33,7 @@ def build_briefing(db: Session) -> str | None:
     ]
     if todos:
         lines.append("未完成待办：" + "、".join(todos) + "。")
+    lines.extend(briefing_lines(list_information(db, category=None, query=None, include_hidden=False)))
     if not lines:
         return None
     return "".join(lines)

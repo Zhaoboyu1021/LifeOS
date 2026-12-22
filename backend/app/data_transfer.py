@@ -88,6 +88,7 @@ def clear_local_data(settings: Settings) -> None:
     database = _database_path(settings)
     try:
         _delete_tables(database, PURGE_TABLES)
+        _reset_rank_weights(database)
     except sqlite3.Error as exc:
         logger.warning("data purge failed before commit: %s", type(exc).__name__)
         raise ApiError(500, "internal_error", "没有清除，原来的数据还在") from exc
@@ -240,6 +241,15 @@ def _replace_tables(database: Path, snapshot: Path) -> None:
         if attached:
             connection.execute("DETACH DATABASE incoming")
         connection.execute("PRAGMA foreign_keys=ON")
+        connection.close()
+
+
+def _reset_rank_weights(database: Path) -> None:
+    connection = sqlite3.connect(database, timeout=30)
+    try:
+        connection.execute("DELETE FROM app_settings WHERE key = 'rank_weights'")
+        connection.commit()
+    finally:
         connection.close()
 
 

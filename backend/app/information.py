@@ -18,6 +18,8 @@ from app.adapters.feed import (
     explicit_dates,
     internship_listing_unreadable,
     discover_feed_url,
+    job_title_from_detail,
+    listing_titles_need_recovery,
     parse_feed,
     parse_html_listing,
     parse_internship_listing,
@@ -41,9 +43,9 @@ from app.models import (
     InformationItem,
     InformationSource,
     ResearchPaper,
-    UserInterest,
     utcnow,
 )
+from app.ranking import RankedInformation, active_interests, adjust_weights, load_weights, measure, rank_item
 from app.recurrence import as_utc
 from app.schemas import EventIn, EventOut, SourceIn, SourcePatch
 
@@ -270,6 +272,8 @@ _QUESTION_CATEGORIES = (
     ("会议", "conference"),
     ("招聘", "career"),
     ("就业", "career"),
+    ("科研", "research"),
+    ("论文", "research"),
 )
 
 
@@ -281,27 +285,56 @@ def match_information_for_question(db: Session, question: str) -> list[Informati
         return []
     if not categories and not broad:
         return []
-    rows = list(db.scalars(select(InformationItem).where(InformationItem.source_id.is_not(None))).all())
+    if not categories and not any(word in question for word in ("有什么", "有哪些", "最近", "哪些")):
+        return []
+    picked = [row for row in _secretary_information(db) if not categories or row.category in categories or any(word in row.title for word in words)]
+    picked.sort(key=_information_recency)
+    if categories:
+        return picked[:5]
+    return _spread_information(picked, 5)
+
+
+def _information_recency(row: InformationItem) -> tuple[bool, float, float]:
+    return (
+        row.published_at is None,
+        -(as_utc(row.published_at).timestamp() if row.published_at else 0),
+        -(as_utc(row.fetched_at).timestamp()),
+    )
+
+
+def _secretary_information(db: Session) -> list[InformationItem]:
+    visible = {item.row.id for item in list_information(db, category=None, query=None, include_hidden=False)}
     sources = {row.id: row for row in db.scalars(select(InformationSource)).all()}
-    picked: list[InformationItem] = []
-    for row in rows:
+    rows: list[InformationItem] = []
+    for row in db.scalars(select(InformationItem).where(InformationItem.source_id.is_not(None))).all():
         if row.feedback == "not_interested":
             continue
-        source = sources.get(row.source_id) if row.source_id else None
-        if categories:
-            if row.category not in categories and not any(word in row.title for word in words):
-                continue
-        elif not _is_signed_in(source):
-            continue
-        picked.append(row)
-    picked.sort(
-        key=lambda row: (
-            row.published_at is None,
-            -(as_utc(row.published_at).timestamp() if row.published_at else 0),
-            -(as_utc(row.fetched_at).timestamp()),
-        )
-    )
-    return picked[:5]
+        source = sources.get(row.source_id)
+        if row.id in visible or _subscribed_topic(source):
+            rows.append(row)
+    return rows
+
+
+def _subscribed_topic(source: InformationSource | None) -> bool:
+    if source is None:
+        return False
+    if source.category in {"research", "internship"} or source.source_type == "arxiv":
+        return True
+    config = source.config if isinstance(source.config, dict) else {}
+    return _uses_internship_listing(config)
+
+
+def _spread_information(rows: list[InformationItem], limit: int) -> list[InformationItem]:
+    grouped: dict[str, list[InformationItem]] = {}
+    for row in rows:
+        grouped.setdefault(row.source_id or row.id, []).append(row)
+    order = sorted(grouped, key=lambda source_id: _information_recency(grouped[source_id][0]))
+    picked: list[InformationItem] = []
+    while len(picked) < limit and any(grouped[source_id] for source_id in order):
+        for source_id in order:
+            if grouped[source_id] and len(picked) < limit:
+                picked.append(grouped[source_id].pop(0))
+    return picked
 
 
 def display_summary(row: InformationItem, source: InformationSource | None) -> str | None:
@@ -320,7 +353,7 @@ def usable_notice_excerpt(text: str | None) -> str:
         return ""
     if re.search(r"uploadfiles|/pim/|https?://", cleaned, re.I):
         return ""
-    if len(cleaned) < 80 and re.search(r"\d{4}-\d{2}-\d{2}", cleaned) and re.search(r"办公室|通知公告", cleaned) and not re.search(r"[。！？]", cleaned):
+    if len(cleaned) < 80 and re.search(r"\d{4}-\d{2}-\d{2}", cleaned) and not re.search(r"[。！？]", cleaned):
         return ""
     if len(re.findall(r"[\u4e00-\u9fff]", cleaned)) < 8:
         return ""
@@ -336,7 +369,7 @@ def signed_excerpts_needed(db: Session, question: str) -> list[dict[str, str]]:
         if usable_notice_excerpt(row.summary):
             continue
         needed.append({"id": row.id, "url": row.canonical_url, "list_url": source.endpoint if source else ""})
-        if len(needed) == 3:
+        if len(needed) == 5:
             break
     return needed
 
@@ -560,6 +593,8 @@ def refresh_source(db: Session, source_id: str, getter=None) -> tuple[Informatio
             items = _parse(source, payload)
             if _uses_internship_listing(config) and internship_listing_unreadable(payload, items):
                 raise FeedError("这次没有从页面里读出岗位，已保留原来的条目")
+            if _uses_internship_listing(config) and listing_titles_need_recovery(payload):
+                items = _recover_internship_titles(items, fetch)
             items, note = _select_web_items(source, items)
         if source.category == "competition" and source.source_type == "web":
             items = _read_contest_pages(items, fetch)
@@ -653,11 +688,12 @@ def list_information(
     category: str | None,
     query: str | None,
     include_hidden: bool,
-) -> list[tuple[InformationItem, int, str]]:
+) -> list[RankedInformation]:
     _collapse_signed_sources(db)
     rows = list(db.scalars(select(InformationItem).where(InformationItem.source_id.is_not(None))).all())
     sources = {row.id: row for row in db.scalars(select(InformationSource)).all()}
     interests = _interests(db)
+    weights = load_weights(db)
     ranked: list[tuple] = []
     needle = query.strip().casefold() if query and query.strip() else None
     for row in rows:
@@ -665,26 +701,33 @@ def list_information(
             continue
         if not include_hidden and row.feedback == "not_interested":
             continue
-        if needle and needle not in _search_text(row, sources.get(row.source_id)):
-            continue
-        score, matched = _score(db, row, interests, sources.get(row.source_id))
-        reason = _reason(db, row, matched)
-        published = as_utc(row.published_at) if row.published_at else None
         source = sources.get(row.source_id)
-        keep = bool(matched) or _is_site(source) or _is_signed_in(source) or row.feedback == "favorite"
-        ranked.append((score, published, row.title, row.id, row, reason, keep))
+        if needle and needle not in _search_text(row, source):
+            continue
+        score, components, route = rank_item(db, row, interests, source, weights)
+        if needle is None and not include_hidden and route == "filter":
+            continue
+        reason = _reason(db, row, components.matched)
+        published = as_utc(row.published_at) if row.published_at else None
+        keep = bool(components.matched) or _is_site(source) or _is_signed_in(source) or row.feedback == "favorite"
+        ranked.append((score, published, row.title, row.id, row, reason, keep, route, components.deadline_status))
     ranked.sort(key=lambda item: (-item[0], item[1] is None, -(item[1].timestamp() if item[1] else 0), item[2], item[3]))
     if interests and needle is None:
         related = [item for item in ranked if item[6]]
         if related:
             ranked = related
-    return [(item[4], item[0], item[5]) for item in ranked]
+    return [
+        RankedInformation(item[4], item[0], item[5], item[7], item[8])
+        for item in ranked
+    ]
 
 
 def set_feedback(db: Session, item_id: str, action: str) -> InformationItem:
     row = db.get(InformationItem, item_id)
     if row is None:
         raise ApiError(404, "not_found", "没有这条资讯")
+    source = db.get(InformationSource, row.source_id) if row.source_id else None
+    components = measure(db, row, _interests(db), source)
     if action == "read":
         row.read_at = utcnow()
     elif action == "unread":
@@ -700,6 +743,9 @@ def set_feedback(db: Session, item_id: str, action: str) -> InformationItem:
     row.updated_at = utcnow()
     db.commit()
     db.refresh(row)
+    if action in {"read", "favorite", "interested", "registered", "not_interested"}:
+        adjust_weights(db, action, components)
+        db.refresh(row)
     return row
 
 
@@ -867,6 +913,30 @@ def _read_site(page_url: str, payload: str, fetch) -> list[RawItem]:
         except (FetchError, FeedError):
             pass
     return parse_site_page(payload, page_url)
+
+
+def _recover_internship_titles(items: list[RawItem], fetch) -> list[RawItem]:
+    recovered: list[RawItem] = []
+    for item in items:
+        title = item.title
+        url = (item.canonical_url or "").strip()
+        if url:
+            try:
+                detail = job_title_from_detail(fetch(url))
+            except FetchError:
+                detail = ""
+            if detail:
+                title = detail
+        recovered.append(
+            RawItem(
+                external_id=item.external_id,
+                title=title,
+                summary=item.summary,
+                canonical_url=item.canonical_url,
+                published_at=item.published_at,
+            )
+        )
+    return recovered
 
 
 def _uses_internship_listing(config: dict) -> bool:
@@ -1157,8 +1227,7 @@ def _hash(title: str) -> str:
 
 
 def _interests(db: Session) -> list[str]:
-    rows = db.scalars(select(UserInterest).where(UserInterest.active.is_(True))).all()
-    return [row.value.strip() for row in rows if row.value.strip()]
+    return active_interests(db)
 
 
 JOB_WORDS = ("实习", "招聘", "校招", "春招", "秋招", "内推")
@@ -1172,7 +1241,7 @@ def search_information(
     *,
     major: str = "",
     role: str = "",
-) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
+) -> tuple[str, str | None, str | None, int, list[RankedInformation]]:
     term = " ".join(query.split())
     major = " ".join(major.split())
     role = " ".join(role.split())
@@ -1231,7 +1300,7 @@ def _web_category(term: str) -> str:
 
 def _search_web(
     db: Session, term: str
-) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
+) -> tuple[str, str | None, str | None, int, list[RankedInformation]]:
     name = f"搜索：{term}"[:120]
     category = _web_category(term)
     source = db.scalar(select(InformationSource).where(InformationSource.name == name))
@@ -1264,7 +1333,7 @@ def _search_web(
 
 def _search_papers(
     db: Session, term: str
-) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
+) -> tuple[str, str | None, str | None, int, list[RankedInformation]]:
     arxiv_query, category = _search_target(term)
     if category != "research":
         category = "research"
@@ -1319,7 +1388,7 @@ def _search_jobs(
     term: str,
     major: str,
     role: str,
-) -> tuple[str, str | None, str | None, int, list[tuple[InformationItem, int, str]]]:
+) -> tuple[str, str | None, str | None, int, list[RankedInformation]]:
     source = db.scalar(select(InformationSource).where(InformationSource.name == JOB_SOURCE_NAME))
     if major or role:
         endpoint = internship_listing_url(major, role)
@@ -1493,27 +1562,8 @@ def _score(
     interests: list[str],
     source: InformationSource | None = None,
 ) -> tuple[int, list[str]]:
-    del source
-    body = f"{row.title} {row.summary or ''}".casefold()
-    label = CATEGORY_LABELS.get(row.category, "")
-    matched = [word for word in interests if word.casefold() in body]
-    for word in interests:
-        if label and word.casefold() == label.casefold() and word not in matched:
-            matched.append(word)
-    score = len(matched) * 3 + {"high": 2, "medium": 1}.get(row.credibility, 0)
-    if row.feedback == "favorite":
-        score += 5
-    elif row.feedback in {"interested", "registered"}:
-        score += 3
-    now = utcnow()
-    if row.published_at is not None and now - as_utc(row.published_at) <= timedelta(days=7):
-        score += 1
-    competition = db.scalar(select(Competition).where(Competition.information_item_id == row.id))
-    if competition is not None and competition.registration_deadline is not None:
-        due = as_utc(competition.registration_deadline)
-        if now <= due <= now + timedelta(days=14):
-            score += 2
-    return score, matched
+    score, components, _route = rank_item(db, row, interests, source)
+    return score, components.matched
 
 
 def _reason(db: Session, row: InformationItem, matched: list[str]) -> str:

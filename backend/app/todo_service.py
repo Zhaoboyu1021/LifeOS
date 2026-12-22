@@ -1,18 +1,28 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.calendar_service import create_event, find_conflicts, to_event_out
 from app.errors import ApiError
 from app.models import CalendarEvent, TodoItem, UserProfile, utcnow
 from app.recurrence import RULES, as_utc, next_occurrence
-from app.reminders import clear_pending_reminders, sync_todo_reminder
-from app.schemas import TodoDetail, TodoIn
+from app.reminders import clear_pending_reminders, sync_event_reminder, sync_todo_reminder
+from app.schemas import EventIn, TodoCalendarOut, TodoCalendarSyncOut, TodoDetail, TodoIn
+from app.system_calendar import push_one
 
 PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
+CATEGORY_EVENT_TYPES = {
+    "作业": "assignment",
+    "课程": "course",
+    "考试": "exam",
+    "竞赛": "competition",
+    "科研": "research",
+    "实习": "internship",
+}
 
 
 def _profile_id(db: Session) -> str | None:
@@ -146,3 +156,59 @@ def complete_todo(db: Session, todo_id: str, done: bool) -> TodoDetail:
     db.commit()
     db.refresh(todo)
     return to_todo_detail(todo)
+
+
+def add_todo_to_calendar(db: Session, todo_id: str) -> TodoCalendarOut:
+    todo = _require(db, todo_id)
+    if todo.due_at is None:
+        raise ApiError(422, "validation_error", "这条待办还没有截止时间，先补上截止时间再加入日历。")
+    existing = db.get(CalendarEvent, todo.calendar_event_id) if todo.calendar_event_id else None
+    if existing is not None:
+        conflicts = find_conflicts(db, existing.start_at, existing.end_at, existing.recurrence_rule, existing.id)
+        return TodoCalendarOut(todo=to_todo_detail(todo), event=to_event_out(existing), conflicts=conflicts)
+    start = as_utc(todo.due_at)
+    mutation = create_event(
+        db,
+        EventIn(
+            title=todo.title,
+            event_type=_event_type(todo.category),
+            start_at=start,
+            end_at=start + timedelta(hours=1),
+            recurrence_rule=todo.recurrence_rule if todo.recurrence_rule in RULES else None,  # type: ignore[arg-type]
+            reminder_minutes=None,
+            origin="user",
+            status="confirmed",
+            notes=todo.detail,
+        ),
+        sync_system=False,
+    )
+    todo.calendar_event_id = mutation.event.id
+    todo.updated_at = utcnow()
+    db.commit()
+    db.refresh(todo)
+    return TodoCalendarOut(todo=to_todo_detail(todo), event=mutation.event, conflicts=mutation.conflicts)
+
+
+def sync_todo_calendar(db: Session, todo_id: str, target: str) -> TodoCalendarSyncOut:
+    todo = _require(db, todo_id)
+    if not todo.calendar_event_id:
+        raise ApiError(422, "validation_error", "这条待办还没有加入日历。")
+    event = db.get(CalendarEvent, todo.calendar_event_id)
+    if event is None:
+        raise ApiError(422, "validation_error", "这条待办还没有加入日历。")
+    if target == "reminder":
+        event.reminder_minutes = 0
+        event.updated_at = utcnow()
+        sync_event_reminder(db, event)
+        db.commit()
+        return TodoCalendarSyncOut(status="reminded", message="已加上本地提醒。")
+    problem = push_one(db, event.id)
+    if problem:
+        raise ApiError(422, "validation_error", problem)
+    return TodoCalendarSyncOut(status="synced", message="已同步到系统日历。")
+
+
+def _event_type(category: str | None) -> str:
+    if not category:
+        return "personal"
+    return CATEGORY_EVENT_TYPES.get(category.strip(), "personal")

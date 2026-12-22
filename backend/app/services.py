@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.ai.briefing import build_briefing
 from app.errors import ApiError
 from app.information import list_information
+from app.ranking import homepage_items
 from app.system_calendar import SystemCalendarError, get_writer, replace_confirmed
 from app.models import AppSetting, CalendarEvent, TodoItem, UserInterest, UserProfile
 from app.recurrence import as_utc, expand_occurrences, ranges_overlap
@@ -273,7 +274,7 @@ def dashboard_today(db: Session) -> DashboardToday:
         due_at = as_utc(row.due_at)
         if now <= due_at < horizon:
             due_todos.append((row, due_at))
-    info_rows = list_information(db, category=None, query=None, include_hidden=False)[:8]
+    info_rows = homepage_items(list_information(db, category=None, query=None, include_hidden=False))
     due_soon = [
         {"id": row.id, "title": row.title, "kind": "todo", "due_at": due_at} for row, due_at in due_todos
     ]
@@ -298,13 +299,15 @@ def dashboard_today(db: Session) -> DashboardToday:
         due_soon=due_soon,
         new_information=[
             {
-                "id": row.id,
-                "title": row.title,
-                "category": row.category,
-                "published_at": row.published_at,
-                "fetched_at": row.fetched_at,
+                "id": item.row.id,
+                "title": item.row.title,
+                "category": item.row.category,
+                "published_at": item.row.published_at,
+                "fetched_at": item.row.fetched_at,
+                "canonical_url": item.row.canonical_url,
+                "route": item.route,
             }
-            for row, _score, _reason in info_rows
+            for item in info_rows
         ],
         briefing=build_briefing(db),
         upcoming_events=upcoming,
@@ -318,12 +321,12 @@ def _setting_value(db: Session, key: str) -> dict | None:
     return None
 
 
-_MODULE_ORDER = ("today", "information", "competitions", "papers", "calendar", "todos", "documents")
+_MODULE_ORDER = ("today", "information", "competitions", "papers", "calendar", "todos", "timer", "documents")
 
 
 def _default_modules(identity: str | None) -> list[str]:
     if identity == "professional":
-        return ["today", "information", "calendar", "todos", "documents"]
+        return ["today", "information", "calendar", "todos", "timer", "documents"]
     return list(_MODULE_ORDER)
 
 
@@ -331,7 +334,14 @@ def _modules(db: Session) -> list[str]:
     stored = _setting_value(db, "modules")
     enabled = stored.get("enabled") if stored else None
     if isinstance(enabled, list):
-        return [item for item in _MODULE_ORDER if item in enabled]
+        chosen = {item for item in enabled if item in _MODULE_ORDER}
+        if stored.get("timer_offered") is not True:
+            chosen.add("timer")
+            items = [item for item in _MODULE_ORDER if item in chosen]
+            _write_setting(db, "modules", {"enabled": items, "timer_offered": True}, utcnow())
+            db.commit()
+            return items
+        return [item for item in _MODULE_ORDER if item in chosen]
     profile = get_profile(db)
     identity = profile.identity_type if profile else None
     return _default_modules(identity)
@@ -470,7 +480,12 @@ def patch_settings(db: Session, payload: SettingsPatch) -> SettingsOut:
         unknown = [item for item in payload.modules if item not in _MODULE_ORDER]
         if unknown:
             raise ApiError(422, "validation_error", "有无法放入侧栏的功能")
-        _write_setting(db, "modules", {"enabled": [item for item in _MODULE_ORDER if item in set(payload.modules)]}, now)
+        _write_setting(
+            db,
+            "modules",
+            {"enabled": [item for item in _MODULE_ORDER if item in set(payload.modules)], "timer_offered": True},
+            now,
+        )
         changed = True
     if changed:
         db.commit()

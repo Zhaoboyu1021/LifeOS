@@ -139,3 +139,114 @@ textarea {
   border-color: transparent;
   background-color: var(--muted);
 }
+
+.lifeos-flip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lifeos-flip-sep {
+  font-size: 42px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted-foreground);
+}
+
+.lifeos-flip-digit {
+  position: relative;
+  width: 64px;
+  height: 88px;
+  perspective: 240px;
+  font-size: 48px;
+  font-weight: 600;
+  line-height: 88px;
+  text-align: center;
+  color: #f5f5f7;
+}
+
+.lifeos-flip-half {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 44px;
+  overflow: hidden;
+  background: #1d1d1f;
+}
+
+.lifeos-flip-top,
+.lifeos-flip-fold-top {
+  top: 0;
+  border-radius: 12px 12px 0 0;
+  line-height: 88px;
+}
+
+.lifeos-flip-bottom,
+.lifeos-flip-fold-bottom {
+  bottom: 0;
+  border-radius: 0 0 12px 12px;
+  line-height: 0;
+}
+
+.lifeos-flip-fold-top {
+  transform-origin: bottom;
+  backface-visibility: hidden;
+  animation: lifeos-flip-top 0.42s ease-in forwards;
+}
+
+.lifeos-flip-fold-bottom {
+  transform-origin: top;
+  transform: rotateX(90deg);
+  backface-visibility: hidden;
+  animation: lifeos-flip-bottom 0.42s ease-out forwards;
+}
+
+@keyframes lifeos-flip-top {
+  to {
+    transform: rotateX(-90deg);
+  }
+}
+
+@keyframes lifeos-flip-bottom {
+  to {
+    transform: rotateX(0deg);
+  }
+}
+
+.lifeos-flip.is-large {
+  gap: min(1.6vmin, 16px);
+}
+
+.lifeos-flip.is-large .lifeos-flip-sep {
+  font-size: min(12vmin, 96px);
+}
+
+.lifeos-flip.is-large .lifeos-flip-digit {
+  width: min(14vmin, 148px);
+  height: min(19vmin, 200px);
+  perspective: min(46vmin, 480px);
+  font-size: min(11vmin, 112px);
+  line-height: min(19vmin, 200px);
+}
+
+.lifeos-flip.is-large .lifeos-flip-half {
+  height: min(9.5vmin, 100px);
+}
+
+.lifeos-flip.is-large .lifeos-flip-top,
+.lifeos-flip.is-large .lifeos-flip-fold-top {
+  border-radius: min(2vmin, 18px) min(2vmin, 18px) 0 0;
+  line-height: min(19vmin, 200px);
+}
+
+.lifeos-flip.is-large .lifeos-flip-bottom,
+.lifeos-flip.is-large .lifeos-flip-fold-bottom {
+  border-radius: 0 0 min(2vmin, 18px) min(2vmin, 18px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lifeos-flip-fold-top,
+  .lifeos-flip-fold-bottom {
+    animation: none;
+  }
+}

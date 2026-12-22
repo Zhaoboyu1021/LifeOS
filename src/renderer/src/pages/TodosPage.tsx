@@ -3,7 +3,15 @@ import { useState } from 'react'
 
 import { ErrorBlock, LoadingBlock } from '@/components/StatusBlock'
 import { Button } from '@/components/ui/button'
-import { ApiError, deleteTodo, fetchTodos, saveTodo, setTodoDone } from '@/lib/api'
+import {
+  addTodoToCalendar,
+  ApiError,
+  deleteTodo,
+  fetchTodos,
+  saveTodo,
+  setTodoDone,
+  syncTodoCalendar,
+} from '@/lib/api'
 import type { LifeOsSession, TodoDetail } from '@/types'
 
 const priorities: { id: TodoDetail['priority']; label: string }[] = [
@@ -30,6 +38,8 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
   const [repeat, setRepeat] = useState<TodoDetail['recurrence_rule']>(null)
   const [subtaskTitle, setSubtaskTitle] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [calendarAsk, setCalendarAsk] = useState<{ todoId: string; title: string } | null>(null)
+  const [calendarNote, setCalendarNote] = useState<string | null>(null)
 
   const todosQuery = useQuery({
     queryKey: ['todos', keyword],
@@ -39,6 +49,7 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['todos'] })
     void queryClient.invalidateQueries({ queryKey: ['today'] })
+    void queryClient.invalidateQueries({ queryKey: ['events'] })
   }
 
   const createMutation = useMutation({
@@ -77,6 +88,27 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
     mutationFn: (todoId: string) => deleteTodo(session, todoId),
     onSuccess: () => refresh(),
   })
+  const calendarMutation = useMutation({
+    mutationFn: (item: TodoDetail) => addTodoToCalendar(session, item.id),
+    onSuccess: (result) => {
+      setFormError(null)
+      setCalendarNote(null)
+      setCalendarAsk({ todoId: result.todo.id, title: result.todo.title })
+      refresh()
+    },
+    onError: (error) => setFormError(error instanceof ApiError ? error.message : '没有加入日历'),
+  })
+  const syncMutation = useMutation({
+    mutationFn: (choice: { todoId: string; target: 'reminder' | 'system_calendar' }) =>
+      syncTodoCalendar(session, choice.todoId, choice.target),
+    onSuccess: (result) => {
+      setCalendarAsk(null)
+      setFormError(null)
+      setCalendarNote(result.message)
+      refresh()
+    },
+    onError: (error) => setFormError(error instanceof ApiError ? error.message : '没有同步'),
+  })
 
   if (todosQuery.isLoading) return <LoadingBlock label="正在读取待办" />
   if (todosQuery.isError || !todosQuery.data) {
@@ -91,6 +123,7 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
   const items = todosQuery.data.items
   const roots = items.filter((item) => !item.parent_id)
   const childrenOf = (id: string) => items.filter((item) => item.parent_id === id)
+  const rowPending = doneMutation.isPending || deleteMutation.isPending || calendarMutation.isPending
 
   return (
     <div className="h-full overflow-auto px-6 py-6">
@@ -179,24 +212,60 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
         </Button>
       </form>
       {formError ? <p className="mt-2 text-[13px] text-destructive">{formError}</p> : null}
+      {calendarNote ? <p className="mt-2 text-[13px] text-muted-foreground">{calendarNote}</p> : null}
+      {calendarAsk ? (
+        <div className="mt-3 rounded-2xl bg-card px-4 py-3 text-[13px]">
+          <p>已把「{calendarAsk.title}」加入日历。要同步到本地提醒，还是系统日历？</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              disabled={syncMutation.isPending}
+              onClick={() => syncMutation.mutate({ todoId: calendarAsk.todoId, target: 'reminder' })}
+            >
+              本地提醒
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={syncMutation.isPending}
+              onClick={() => syncMutation.mutate({ todoId: calendarAsk.todoId, target: 'system_calendar' })}
+            >
+              系统日历
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={syncMutation.isPending}
+              onClick={() => {
+                setCalendarAsk(null)
+                setCalendarNote('已加入日历，先不同步。')
+              }}
+            >
+              先不同步
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {roots.length === 0 ? <p className="mt-6 text-[13px] text-muted-foreground">还没有待办。</p> : null}
       <ul className="mt-4 space-y-3">
         {roots.map((item) => (
           <li key={item.id} className="rounded-2xl bg-card px-4 py-3">
             <TodoRow
               item={item}
-              pending={doneMutation.isPending || deleteMutation.isPending}
+              pending={rowPending}
               onToggle={() => doneMutation.mutate(item)}
               onDelete={() => deleteMutation.mutate(item.id)}
+              onAddToCalendar={() => calendarMutation.mutate(item)}
             />
             <ul className="mt-2 space-y-2 pl-6">
               {childrenOf(item.id).map((child) => (
                 <li key={child.id}>
                   <TodoRow
                     item={child}
-                    pending={doneMutation.isPending || deleteMutation.isPending}
+                    pending={rowPending}
                     onToggle={() => doneMutation.mutate(child)}
                     onDelete={() => deleteMutation.mutate(child.id)}
+                    onAddToCalendar={() => calendarMutation.mutate(child)}
                   />
                 </li>
               ))}
@@ -206,7 +275,10 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
               onSubmit={(event) => {
                 event.preventDefault()
                 const value = (subtaskTitle[item.id] ?? '').trim()
-                if (!value) return
+                if (!value) {
+                  setFormError('先写下子任务。')
+                  return
+                }
                 createMutation.mutate(
                   { title: value, parent_id: item.id, priority: 'medium' },
                   { onSuccess: () => setSubtaskTitle((current) => ({ ...current, [item.id]: '' })) },
@@ -221,7 +293,7 @@ export function TodosPage({ session }: { session: LifeOsSession }) {
                 className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-[13px]"
               />
               <Button type="submit" variant="outline">
-                添加
+                添加子任务
               </Button>
             </form>
           </li>
@@ -236,11 +308,13 @@ function TodoRow({
   pending,
   onToggle,
   onDelete,
+  onAddToCalendar,
 }: {
   item: TodoDetail
   pending: boolean
   onToggle: () => void
   onDelete: () => void
+  onAddToCalendar: () => void
 }) {
   const priority = priorities.find((entry) => entry.id === item.priority)?.label ?? item.priority
   return (
@@ -259,7 +333,15 @@ function TodoRow({
       {item.recurrence_rule === 'FREQ=DAILY' ? <span className="text-muted-foreground">每天</span> : null}
       {item.recurrence_rule === 'FREQ=WEEKLY' ? <span className="text-muted-foreground">每周</span> : null}
       {item.recurrence_rule === 'FREQ=MONTHLY' ? <span className="text-muted-foreground">每月</span> : null}
-      <button type="button" className="ml-auto text-muted-foreground hover:text-destructive" onClick={onDelete}>
+      <button
+        type="button"
+        className="ml-auto text-muted-foreground hover:text-foreground"
+        disabled={pending}
+        onClick={onAddToCalendar}
+      >
+        {item.calendar_event_id ? '已在日历' : '添加到日历'}
+      </button>
+      <button type="button" className="text-muted-foreground hover:text-destructive" onClick={onDelete}>
         删除
       </button>
     </div>

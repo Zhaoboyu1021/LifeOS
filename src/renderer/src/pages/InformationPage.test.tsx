@@ -247,6 +247,8 @@ describe('资讯页', () => {
                   read: false,
                   feedback: null,
                   score: 0,
+                  route: 'display',
+                  deadline_status: null,
                 },
               ],
             }
@@ -481,6 +483,8 @@ describe('资讯页', () => {
                   read: false,
                   feedback: null,
                   score: 0,
+                  route: 'display',
+                  deadline_status: null,
                 },
               ],
             }),
@@ -538,6 +542,8 @@ describe('资讯页', () => {
                   read: favorited,
                   feedback: favorited ? 'favorite' : null,
                   score: favorited ? 5 : 0,
+                  route: 'display',
+                  deadline_status: null,
                 },
               ],
             }),
@@ -591,6 +597,8 @@ describe('资讯页', () => {
                   read: true,
                   feedback: 'favorite',
                   score: 5,
+                  route: 'display',
+                  deadline_status: null,
                 },
                 {
                   id: 'item-other',
@@ -609,6 +617,8 @@ describe('资讯页', () => {
                   read: false,
                   feedback: null,
                   score: 0,
+                  route: 'display',
+                  deadline_status: null,
                 },
               ],
             }),
@@ -658,6 +668,8 @@ describe('资讯页', () => {
                   read: false,
                   feedback: null,
                   score: 0,
+                  route: 'display',
+                  deadline_status: null,
                 },
               ],
             }),
@@ -677,5 +689,53 @@ describe('资讯页', () => {
     fireEvent.click(screen.getByRole('button', { name: '已收藏' }))
     expect(await screen.findByText('还没有收藏的资讯。')).toBeTruthy()
     expect(screen.queryByText('没有收藏的实习')).toBeNull()
+  })
+
+  it('列出综合评分、分流去向和原文链接', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/information')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'item-rank',
+                  source_id: 'source-arxiv',
+                  source_name: 'arXiv',
+                  title: '一篇建议先看的论文',
+                  category: 'research',
+                  canonical_url: 'https://arxiv.org/abs/0000.00000',
+                  summary: null,
+                  recommendation_reason: '与你填写的兴趣「科研前沿」相符',
+                  published_at: '2026-12-18T00:00:00Z',
+                  fetched_at: '2026-12-19T00:00:00Z',
+                  updated_at: null,
+                  credibility: 'high',
+                  time_status: 'confirmed',
+                  read: false,
+                  feedback: null,
+                  score: 72,
+                  route: 'briefing',
+                  deadline_status: null,
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }),
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <InformationPage session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('一篇建议先看的论文')).toBeTruthy()
+    expect(screen.getByText('综合评分 72 · 建议先看')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '原文' }).getAttribute('href')).toBe('https://arxiv.org/abs/0000.00000')
   })
 })

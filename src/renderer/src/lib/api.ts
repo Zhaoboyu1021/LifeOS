@@ -11,8 +11,11 @@ import type {
   Occurrence,
   Interest,
   Profile,
+  TodoCalendarResult,
+  TodoCalendarSyncResult,
   TodoDetail,
   InformationRecord,
+  RankWeights,
   PaperRecord,
   SourceRecord,
   UploadedDocument,
@@ -214,6 +217,17 @@ export function setTodoDone(session: Session, todoId: string, done: boolean) {
   return apiRequest<TodoDetail>(session, `/api/v1/todos/${todoId}/${done ? 'complete' : 'reopen'}`, { method: 'POST' })
 }
 
+export function addTodoToCalendar(session: Session, todoId: string) {
+  return apiRequest<TodoCalendarResult>(session, `/api/v1/todos/${todoId}/calendar`, { method: 'POST' })
+}
+
+export function syncTodoCalendar(session: Session, todoId: string, target: 'reminder' | 'system_calendar') {
+  return apiRequest<TodoCalendarSyncResult>(session, `/api/v1/todos/${todoId}/calendar/sync`, {
+    method: 'POST',
+    body: JSON.stringify({ target }),
+  })
+}
+
 export function fetchDocuments(session: Session) {
   return apiRequest<{ items: UploadedDocument[] }>(session, '/api/v1/documents')
 }
@@ -327,6 +341,14 @@ export function sendFeedback(session: Session, itemId: string, action: string) {
     method: 'POST',
     body: JSON.stringify({ action }),
   })
+}
+
+export function fetchRankWeights(session: Session) {
+  return apiRequest<RankWeights>(session, '/api/v1/rank-weights')
+}
+
+export function resetRankWeights(session: Session) {
+  return apiRequest<RankWeights>(session, '/api/v1/rank-weights/reset', { method: 'POST' })
 }
 
 export function fetchCompetitions(session: Session) {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, UserRound } from 'lucide-react'
+import { Bot, ChevronDown, UserRound } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import {
@@ -12,6 +12,7 @@ import {
   sendAssistantAttachment,
   sendAssistantMessage,
 } from '@/lib/api'
+import { applyAssistantTimer } from '@/lib/timer-store'
 import { cn } from '@/lib/utils'
 import type { AssistantReply, Confirmation, ConversationMessage, LifeOsSession, Placement, PlacementChoice } from '@/types'
 
@@ -58,6 +59,7 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
   const [file, setFile] = useState<File | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [introOpen, setIntroOpen] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const messages = thread.data?.messages ?? []
 
@@ -94,6 +96,10 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
       return { previous, file: attached }
     },
     onSuccess: (next) => {
+      if (next.timer) {
+        applyAssistantTimer(next.timer)
+        window.dispatchEvent(new Event('lifeos-open-timer'))
+      }
       refreshWritten()
       queryClient.setQueryData<Thread>(threadKey, (current) => ({
         conversationId: next.conversation_id,
@@ -169,11 +175,27 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
   return (
     <aside aria-label="秘书" className="flex h-full min-w-0 flex-1 flex-col border-l border-black/5 bg-sidebar dark:border-white/10">
       <div className="px-4 pt-4 pb-2">
-        <h2 className="text-[15px] font-semibold tracking-tight">秘书</h2>
-        <p className="mt-1 text-[12px] leading-5 text-muted-foreground">可以问今天的考试、竞赛和待办。</p>
-        <p className="mt-1 text-[12px] leading-5 text-muted-foreground">也可以把考试表或课表拖进来，或直接说下周一开会。</p>
-        {statusQuery.data?.configured && statusQuery.data.model ? (
-          <p className="mt-1 text-[12px] text-muted-foreground">当前模型 {statusQuery.data.model}</p>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[15px] font-semibold tracking-tight">秘书</h2>
+          <button
+            type="button"
+            aria-expanded={introOpen}
+            aria-controls="secretary-intro"
+            aria-label={introOpen ? '收起说明' : '展开说明'}
+            onClick={() => setIntroOpen((open) => !open)}
+            className="grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground"
+          >
+            <ChevronDown className={cn('size-4 transition-transform', introOpen && 'rotate-180')} />
+          </button>
+        </div>
+        {introOpen ? (
+          <div id="secretary-intro">
+            <p className="mt-1 text-[12px] leading-5 text-muted-foreground">可以问今天的考试、竞赛和待办，也可以说想找实习，或说倒计时 10 分钟。</p>
+            <p className="mt-1 text-[12px] leading-5 text-muted-foreground">也可以把考试表或课表拖进来，或直接说下周一开会。</p>
+            {statusQuery.data?.configured && statusQuery.data.model ? (
+              <p className="mt-1 text-[12px] text-muted-foreground">当前模型 {statusQuery.data.model}</p>
+            ) : null}
+          </div>
         ) : null}
       </div>
       <div ref={scroller} className="min-h-0 flex-1 overflow-auto px-4 py-3 text-[13px] leading-6">
@@ -182,7 +204,7 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
           <p role="alert">{statusQuery.error instanceof ApiError ? statusQuery.error.message : '模型状态查询失败'}</p>
         ) : null}
         {statusQuery.data && !statusQuery.data.configured ? (
-          <p>模型还没有配置，秘书不能生成回答。日历、待办和资讯仍可在对应页面使用。</p>
+          <p>模型还没有配置时，秘书不能生成一般回答。找实习、安排日程、倒计时，以及日历、待办和资讯仍可使用。</p>
         ) : null}
         {thread.isError ? <p role="alert">对话没有读出来</p> : null}
         {thread.isSuccess && messages.length === 0 ? <p className="text-muted-foreground">还没有对话。</p> : null}
@@ -226,7 +248,7 @@ export function SecretaryPanel({ session }: { session: LifeOsSession }) {
           <textarea
             id="secretary-draft"
             value={draft}
-            placeholder="说下周一开会，或把文件拖进来"
+            placeholder="说想找实习、下周一开会，或把文件拖进来"
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return

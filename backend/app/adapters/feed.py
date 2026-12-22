@@ -389,6 +389,36 @@ class _JobTitles(HTMLParser):
         self.found.append((title, href))
 
 
+def listing_titles_need_recovery(payload: str) -> bool:
+    for match in re.finditer(r'title="([^"]+)"', payload):
+        text = match.group(1)
+        for _ in range(2):
+            decoded = html.unescape(text)
+            if decoded == text:
+                break
+            text = decoded
+        for index, char in enumerate(text):
+            if "\ue000" <= char <= "\uf8ff" and any("\u4e00" <= later <= "\u9fff" for later in text[index + 1 :]):
+                return True
+    return False
+
+
+def job_title_from_detail(payload: str) -> str:
+    match = re.search(r'class="new_job_name"[^>]*>\s*(?:<span[^>]*>)?([^<]+)', payload)
+    if match:
+        title = _clean_listing_title(match.group(1))
+        if title:
+            return title[:300]
+    title_match = re.search(r"<title>([^<]+)</title>", payload, re.IGNORECASE)
+    if not title_match:
+        return ""
+    title = _clean_listing_title(title_match.group(1))
+    for suffix in ("实习招聘", "实习生招聘", "-实习僧"):
+        if suffix in title:
+            title = title.split(suffix, 1)[0]
+    return title.strip(" -")[:300]
+
+
 def parse_internship_listing(payload: str, page_url: str, limit: int = 15) -> list[RawItem]:
     parser = _JobTitles()
     parser.feed(payload)

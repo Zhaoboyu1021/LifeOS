@@ -14,6 +14,7 @@ from app.errors import ApiError
 from app.ai.briefing import store_briefing
 from app.information import refresh_due
 from app.models import JobLog, ScheduledJob, utcnow
+from app.ranking import notify_confirmed_deadlines
 from app.reminders import deliver_due
 from app.schemas import JobLogOut, JobOut
 
@@ -113,6 +114,7 @@ def scan_due() -> None:
     started = datetime.now(timezone.utc)
     try:
         deliver_due(db)
+        notify_confirmed_deadlines(db)
         _record(db, JOB_ID, JOB_NAME, "ok", started, None)
     except Exception as exc:
         db.rollback()

@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { useTimerStore } from '@/lib/timer-store'
 import { SecretaryPanel } from '@/pages/SecretaryPanel'
 import { SettingsPage } from '@/pages/SettingsPage'
 
@@ -26,9 +27,25 @@ describe('秘书', () => {
   it('没有配置模型时说明秘书不可用，并提示可以问什么', async () => {
     vi.stubGlobal('fetch', vi.fn(secretaryFetch))
     renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
-    expect(await screen.findByText('可以问今天的考试、竞赛和待办。')).toBeTruthy()
-    expect(await screen.findByText('模型还没有配置，秘书不能生成回答。日历、待办和资讯仍可在对应页面使用。')).toBeTruthy()
     expect(await screen.findByText('还没有对话。')).toBeTruthy()
+    expect(screen.queryByText('可以问今天的考试、竞赛和待办，也可以说想找实习，或说倒计时 10 分钟。')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开说明' }))
+    expect(await screen.findByText('可以问今天的考试、竞赛和待办，也可以说想找实习，或说倒计时 10 分钟。')).toBeTruthy()
+    expect(await screen.findByText('模型还没有配置时，秘书不能生成一般回答。找实习、安排日程、倒计时，以及日历、待办和资讯仍可使用。')).toBeTruthy()
+  })
+
+  it('点箭头会展开和收起秘书说明', async () => {
+    vi.stubGlobal('fetch', vi.fn(secretaryFetch))
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    expect(await screen.findByRole('button', { name: '展开说明' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('也可以把考试表或课表拖进来，或直接说下周一开会。')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开说明' }))
+    expect(screen.getByRole('button', { name: '收起说明' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('也可以把考试表或课表拖进来，或直接说下周一开会。')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '收起说明' }))
+    expect(screen.getByRole('button', { name: '展开说明' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('也可以把考试表或课表拖进来，或直接说下周一开会。')).toBeNull()
+    expect(screen.getByText('还没有对话。')).toBeTruthy()
   })
 
   it('会显示已经发出的话和秘书的回答', async () => {
@@ -462,5 +479,115 @@ describe('秘书', () => {
     expect(await screen.findByRole('button', { name: '同步到系统日历' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '不同步' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '确定' })).toBeNull()
+  })
+
+  it('找实习后给出岗位和对应链接', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/api/v1/model/status')) {
+          return new Response(
+            JSON.stringify({ configured: false, base_url: null, model: null, key_saved: false }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/api/v1/conversations') && init?.method !== 'POST') {
+          return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        }
+        if (url.endsWith('/api/v1/conversations') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({ id: 'c1', title: '新的对话', created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z' }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              conversation_id: 'c1',
+              message_id: 'a1',
+              answer: '按「计算机」找到这些实习岗位：\n1. 计算机算法实习\n下面是对应链接。',
+              sources: [
+                {
+                  source_type: 'information',
+                  source_id: 'j1',
+                  title: '计算机算法实习',
+                  url: 'https://www.shixiseng.com/intern/inn_cs',
+                },
+              ],
+              confirmations: [],
+              rejected_tools: [],
+              available: true,
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages')) {
+          return new Response(JSON.stringify({ items: [], confirmations: [] }), { status: 200 })
+        }
+        return secretaryFetch(input, init)
+      }),
+    )
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    fireEvent.change(await screen.findByRole('textbox', { name: '问秘书' }), {
+      target: { value: '我想找实习' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(await screen.findByText(/按「计算机」找到这些实习岗位/)).toBeTruthy()
+    expect(screen.getByText('原文')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '计算机算法实习' }).getAttribute('href')).toBe(
+      'https://www.shixiseng.com/intern/inn_cs',
+    )
+  })
+
+  it('倒计时回答会把计时改成这段并开始', async () => {
+    const opened: string[] = []
+    const onOpen = () => opened.push('timer')
+    window.addEventListener('lifeos-open-timer', onOpen)
+    useTimerStore.setState({
+      phase: 'focus',
+      focusMinutes: 5,
+      durationMs: 5 * 60_000,
+      remainingMs: 5 * 60_000,
+      running: false,
+      endsAt: null,
+      finished: false,
+      note: null,
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/messages') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              conversation_id: 'c1',
+              message_id: 'a1',
+              answer: '已开始 10 分钟倒计时。',
+              sources: [],
+              confirmations: [],
+              rejected_tools: [],
+              available: true,
+              timer: { action: 'start', minutes: 10 },
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.endsWith('/messages')) {
+          return new Response(JSON.stringify({ items: [], confirmations: [] }), { status: 200 })
+        }
+        return secretaryFetch(input, init)
+      }),
+    )
+    renderWithQuery(<SecretaryPanel session={{ baseUrl: 'http://127.0.0.1:9', token: 'test-token' }} />)
+    fireEvent.change(await screen.findByRole('textbox', { name: '问秘书' }), {
+      target: { value: '帮我倒计时10分钟' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(await screen.findByText('已开始 10 分钟倒计时。')).toBeTruthy()
+    expect(useTimerStore.getState().focusMinutes).toBe(10)
+    expect(useTimerStore.getState().running).toBe(true)
+    expect(opened).toEqual(['timer'])
+    window.removeEventListener('lifeos-open-timer', onOpen)
   })
 })
