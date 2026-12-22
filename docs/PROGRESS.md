@@ -1,6 +1,6 @@
 # 开发进度
 
-最后更新：2026-12-22。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.6.0 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.6.0)，包含 Apple Silicon 和 Windows 安装包。1.5.0 仍在 [v1.5.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.5.0)。1.4.0 仍在 [v1.4.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.4.0)。1.3.1 仍在 [v1.3.1](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
+最后更新：2026-12-22。仓库是 [Zhaoboyu1021/LifeOS](https://github.com/Zhaoboyu1021/LifeOS)。1.6.1 的说明在 [Releases](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.6.1)，包含 Apple Silicon 和 Windows 安装包。1.6.0 仍在 [v1.6.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.6.0)。1.5.0 仍在 [v1.5.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.5.0)。1.4.0 仍在 [v1.4.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.4.0)。1.3.1 仍在 [v1.3.1](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.3.1)。1.2.0 仍在 [v1.2.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.2.0)，1.1.0 仍在 [v1.1.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.1.0)，1.0.0 仍在 [v1.0.0](https://github.com/Zhaoboyu1021/LifeOS/releases/tag/v1.0.0)。标签 v1.3.0 的 Windows 测试没有通过，不发布安装包。
 
 ## 环境检查
 
@@ -209,6 +209,15 @@ Phase 2 写调度前用 Context7 核对了 APScheduler 3.x。采用 `BackgroundS
 
 提交前：前端 77 个测试通过，主进程和渲染进程类型检查通过。
 
+## 1.6.1 相对 1.6.0
+
+数据目录没有变。数据库迁移版本仍是 `0007_signed_page`。1.6.0 导出的备份可以导入 1.6.1。Mac 和 Windows 使用同一套功能。
+
+- 秘书问学校通知时，后台在已登录页面里读取详情接口和 JSON/PDF 正文，不再依赖隐藏窗里的同步请求。
+- 写入新摘录时，会清掉误存的列表元数据行。本机已经读到正文时，回答仍只写一两句简介，并给出原文链接。补正文时不弹出页面。
+
+提交前：前端 92 个测试通过，后端 170 个测试通过，主进程和渲染进程类型检查通过。后端测试在沙箱外运行。标签 `v1.6.1` 指向这次提交。macOS 和 Windows 安装包由该标签的构建上传。
+
 ## 1.6.0 相对 1.5.0
 
 数据目录没有变。数据库迁移版本仍是 `0007_signed_page`。1.5.0 导出的备份可以导入 1.6.0。Mac 和 Windows 使用同一套功能。图片识别仍是 macOS 用系统 Vision、Windows 用安装包里的中文小模型。写入系统日历仍只有 macOS 能做。
@@ -382,7 +391,7 @@ Phase 6 追加的检查：
 
 ## 已知限制
 
-- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1、1.4.0、1.5.0 和 1.6.0 同时发布 Apple Silicon 和 Windows。v1.3.0 不发布安装包。
+- v1.0.0、v1.1.0 和 v1.2.0 的 macOS 安装包仍在 GitHub。1.2.0 没有 Windows 安装包。1.3.1、1.4.0、1.5.0、1.6.0 和 1.6.1 同时发布 Apple Silicon 和 Windows。v1.3.0 不发布安装包。
 - 问秘书最近资讯时，学校通知如果后台没有读到正文，回答只保留标题和原文链接，不编造简介。
 - macOS 包是 ad-hoc 签名，没有 Developer ID 和公证。另一台 Mac 会被 Gatekeeper 拦住。安装包使用 Electron 默认图标。
 - 开机启动选项可以保存，但本机未签名包无法向 macOS 登记登录项，日志出现 `Operation not permitted`。
