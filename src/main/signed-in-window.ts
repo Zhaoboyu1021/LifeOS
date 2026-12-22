@@ -15,6 +15,7 @@ import {
   noticeClickScript,
   noticeDetailScript,
   NOTICE_PORTAL_CONTEXT,
+  noticeApiFetchScript,
   noticeFetchScript,
   noticeHashScript,
   noticeId,
@@ -711,27 +712,19 @@ async function pullNoticeFromApi(
 ): Promise<string | null> {
   const ctx = await readPortalContext(contents)
   if (!ctx || contents.isDestroyed()) return null
-  let apiHref: string
-  try {
-    apiHref = new URL(`${ctx.prefix}/allPim/getPlatformPimDetail`, contents.getURL()).href
-  } catch {
-    return null
+  let raw = ''
+  for (const frame of contents.mainFrame.framesInSubtree) {
+    if (frame.isDestroyed() || frame.detached) continue
+    const value = await runScript(frame, noticeApiFetchScript(pimId), 20000)
+    if (typeof value === 'string' && value.includes('"code"')) {
+      raw = value
+      break
+    }
   }
-  let response: Response
-  try {
-    response = await contents.session.fetch(apiHref, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: new URLSearchParams({ RESOURCE_ID: pimId, IS_WEBSITE: ctx.website }).toString(),
-    })
-  } catch {
-    return null
-  }
-  if (!response.ok) return null
+  if (!raw) return null
   let detail: { code?: unknown; data?: unknown }
   try {
-    detail = (await response.json()) as { code?: unknown; data?: unknown }
+    detail = JSON.parse(raw) as { code?: unknown; data?: unknown }
   } catch {
     return null
   }
@@ -781,8 +774,11 @@ async function collectNoticeBody(
 ): Promise<string | null> {
   if (contents.isDestroyed() || contents.mainFrame.isDestroyed()) return null
   if (pimId) {
-    const fromApi = await pullNoticeFromApi(contents, pimId, readPdf)
-    if (fromApi) return fromApi
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const fromApi = await pullNoticeFromApi(contents, pimId, readPdf)
+      if (fromApi) return fromApi
+      await delay(800)
+    }
   }
   let best = ''
   for (const frame of contents.mainFrame.framesInSubtree) {
@@ -942,14 +938,54 @@ export async function readNoticeExcerpt(
       await delay(2000)
     }
     if (await frameWithLogin(contents)) {
-      return null
+      const retry = await loginIfNeeded(contents)
+      if (retry.result === 'captcha' || retry.result === 'missing' || retry.result === 'failed') {
+        return null
+      }
+      if (await frameWithLogin(contents)) {
+        return null
+      }
     }
     await reopenIfRedirected(contents, list)
     if (await frameWithLogin(contents)) {
-      return null
+      const retry = await loginIfNeeded(contents)
+      if (retry.result === 'captcha' || retry.result === 'missing' || retry.result === 'failed') {
+        return null
+      }
+      if (await frameWithLogin(contents)) {
+        return null
+      }
     }
     const id = noticeId(address)
     if (id) {
+      if (address !== list) {
+        const opened = waitForFinish(contents, 25000)
+        try {
+          await contents.loadURL(address)
+        } catch (error) {
+          if (errorCode(error) !== 'ERR_ABORTED') {
+            opened.cancel()
+            throw error
+          }
+        }
+        await opened.done
+        await delay(2000)
+        if (!(await frameWithLogin(contents))) {
+          const direct = await collectNoticeBody(contents, id, readPdf)
+          if (direct) return direct
+        }
+        const back = waitForFinish(contents, 25000)
+        try {
+          await contents.loadURL(list)
+        } catch (error) {
+          if (errorCode(error) !== 'ERR_ABORTED') {
+            back.cancel()
+            throw error
+          }
+        }
+        await back.done
+        await delay(1200)
+      }
       const fetched = await collectNoticeBody(contents, id, readPdf)
       if (fetched) return fetched
       await openHiddenNotice(contents, address, list)

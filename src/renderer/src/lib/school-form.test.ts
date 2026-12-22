@@ -13,6 +13,7 @@ import {
   noticeHashScript,
   noticeJsonText,
   noticeOnSource,
+  platformPimFollowUp,
   noticePageStateScript,
   samePortal,
   portalEntry,
@@ -333,5 +334,28 @@ describe('学校登录表单', () => {
     delete page.nup
     delete page.Util
     delete page.uploadfiles_path
+  })
+
+  it('详情接口正文会优先走 json 附件，元数据行不能当成正文', () => {
+    const page = 'http://localhost:3000/portal/index.html'
+    const upload = '/files'
+    expect(
+      platformPimFollowUp(
+        { CATEGORY_TYPE_ID: '1', PIM_CONTENT: '<p>本次公示列出拟获奖研究生名单，公示期为五个工作日。</p>' },
+        page,
+        upload,
+      ),
+    ).toEqual({ text: '本次公示列出拟获奖研究生名单，公示期为五个工作日。' })
+    expect(
+      platformPimFollowUp(
+        {
+          CATEGORY_TYPE_ID: '1',
+          PIM_CONTENT: '教务部（研究生院） 教学信息 2026-12-21 15:55:02',
+          CONTENT_URL: 'uploadfiles/pim/notice.json',
+        },
+        page,
+        upload,
+      ),
+    ).toEqual({ jsonUrl: 'http://localhost:3000/files/uploadfiles/pim/notice.json' })
   })
 })

@@ -381,6 +381,8 @@ def save_signed_excerpt(db: Session, item_id: str, summary: str) -> InformationI
     source = db.get(InformationSource, row.source_id) if row.source_id else None
     if not _is_signed_in(source):
         raise ApiError(422, "validation_error", "只有登录后读取的通知可以补摘要")
+    if not usable_notice_excerpt(row.summary) and row.summary:
+        row.summary = None
     text = usable_notice_excerpt(summary)
     if not text:
         raise ApiError(422, "validation_error", "这段正文太短")

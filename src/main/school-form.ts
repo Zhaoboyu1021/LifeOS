@@ -192,6 +192,65 @@ export const NOTICE_PORTAL_CONTEXT = `(() => {
   return JSON.stringify({ prefix, website, uploadBase })
 })()`
 
+export function noticeApiFetchScript(pimId: string): string {
+  const id = JSON.stringify(pimId)
+  return `(async () => {
+    const id = ${id}
+    const prefix = typeof contextpath === "string" ? contextpath.replace(/\\/$/, "") : ""
+    if (!prefix) return ""
+    const website = String((window.nup && nup.allPim && nup.allPim.website) || "0")
+    const param = { RESOURCE_ID: id, IS_WEBSITE: website }
+    async function postJson() {
+      const response = await fetch(prefix + "/allPim/getPlatformPimDetail", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json;charset=UTF-8" },
+        body: JSON.stringify(param)
+      })
+      return response.ok ? await response.text() : ""
+    }
+    async function postForm() {
+      const response = await fetch(prefix + "/allPim/getPlatformPimDetail", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body: new URLSearchParams(param).toString()
+      })
+      return response.ok ? await response.text() : ""
+    }
+    async function legacyAjax() {
+      if (!window.Util || typeof Util.ajax !== "function") return ""
+      return await new Promise((resolve) => {
+        try {
+          Util.ajax({
+            url: prefix + "/allPim/getPlatformPimDetail",
+            param,
+            success: function(result) {
+              resolve(result ? JSON.stringify(result) : "")
+            },
+            error: function() {
+              resolve("")
+            }
+          })
+        } catch (error) {
+          resolve("")
+        }
+      })
+    }
+    try {
+      const form = await postForm()
+      if (form && form.includes("\\"code\\"")) return form
+      const json = await postJson()
+      if (json && json.includes("\\"code\\"")) return json
+      const ajax = await legacyAjax()
+      if (ajax && ajax.includes("\\"code\\"")) return ajax
+      return form || json || ajax || ""
+    } catch (error) {
+      return ""
+    }
+  })()`
+}
+
 export function noticeFetchScript(pimId: string): string {
   const id = JSON.stringify(pimId)
   return `(() => {
